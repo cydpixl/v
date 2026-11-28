@@ -26,8 +26,9 @@ async function fixture(options = {}, engine = browser) {
   const messages = {direct:[initial],group:[{...initial,id:'group-first',conversation:'group',text:'Meet at noon'}]};
   const posted = [];
   const read = [];
+  const requests = [];
   const failOnce = new Set(['Retry send test']);
-  let connectSocket;
+  let socket, connectSocket;
   const socketReady = new Promise(resolve => { connectSocket = resolve; });
   await context.route('https://identitytoolkit.googleapis.com/**', route => {
     const url = route.request().url();
@@ -46,6 +47,7 @@ async function fixture(options = {}, engine = browser) {
     };
     if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers});
     const path = new URL(request.url()).pathname;
+    requests.push(path);
     const cid = path.split('/')[3];
     let data = {};
     if (path === '/api/me') data = {user:me};
@@ -68,13 +70,14 @@ async function fixture(options = {}, engine = browser) {
     await route.fulfill({headers,json:data});
   });
   await context.routeWebSocket('**/api/live?*', ws => {
+    socket = ws;
     connectSocket(ws);
     ws.onMessage(message => { if(message==='ping')ws.send('pong'); });
   });
   const page = await context.newPage();
   page.setDefaultTimeout(14000);
   page.on('pageerror', error => errors.push(error.message));
-  return {context,page,posted,read,messages,socketReady};
+  return {context,page,posted,read,messages,requests,socketReady,get socket(){return socket;}};
 }
 
 async function signIn(page) {
@@ -168,6 +171,7 @@ try {
   const desktop = await fixture({viewport:{width:1920,height:908}});
   desktop.messages.direct.push({...initial,id:'wide-outgoing',sender:me.uid,text:'I’ll send it now.'});
   const wide = desktop.page;
+  await wide.clock.install();
   await wide.addInitScript(uid=>{
     localStorage.setItem('desktop.device.setup.v3','{"ready":true}');
     localStorage.setItem('desktop.setup.complete.'+uid,'1');
@@ -228,9 +232,39 @@ try {
   await wide.getByRole('button',{name:'Save preferences'}).click();
   await wide.locator('#vela-desktop').waitFor();
   assert.equal(await wide.evaluate(()=>document.fullscreenElement),null);
+  const stateRequests = () => desktop.requests.filter(path => path === '/api/state').length;
+  const periodicRefresh = wide.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+  await wide.clock.fastForward(31000);
+  await periodicRefresh;
+  await wide.evaluate(() => {
+    Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+    Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await wide.waitForLoadState('networkidle');
+  const beforeIdle = stateRequests();
+  await wide.clock.runFor(90000);
+  assert.equal(stateRequests(), beforeIdle, 'Hidden tabs skip periodic state requests');
+  const focusedRefresh = wide.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+  await wide.evaluate(() => {
+    delete document.hidden;
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await focusedRefresh;
+  assert.ok(stateRequests() > beforeIdle, 'Returning to VELA refreshes state immediately');
+
+  const ticketRequests = () => desktop.requests.filter(path => path === '/api/ticket').length;
+  const beforeDrop = ticketRequests();
+  desktop.socket.close({code:1012,reason:'Service restart'});
+  const reconnecting = wide.locator('#connection-banner:not([hidden])');
+  await reconnecting.waitFor({state:'attached'});
+  await wide.clock.fastForward(1100);
+  await reconnecting.waitFor({state:'detached'});
+  assert.equal(ticketRequests(), beforeDrop+1, 'Reconnecting obtains a fresh ticket');
   assert.deepEqual(errors,[]);
   assert.equal(await wide.locator('dialog.opening-dialog').count(),0);
-  console.log('PASS first-open choices, fullscreen on/off, Desktop restoration, phone and wide alignment, shared send/retry and live message flow, draft persistence, and standalone manifest.');
+  console.log('PASS first-open choices, fullscreen on/off, Desktop restoration, phone and wide alignment, shared send/retry and live message flow, draft persistence, background polling, live reconnect, and standalone manifest.');
 } finally {
   if(mobileBrowser!==browser)await mobileBrowser.close();
   await browser.close();
