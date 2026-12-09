@@ -309,3 +309,54 @@
   .simple-chat-shell #incoming-call .incoming-card { animation: none; }
   .simple-chat-shell #incoming-call .incoming-card > .avatar .presence { display: none; }
 }
+
+/* Messages interactions on touch layouts only. */
+.ios-bubble-time { display: none; }
+@media (max-width:1400px) and (pointer:coarse) {
+  html[data-theme] .simple-chat-shell .chat-content {
+    position: relative;
+  }
+  html[data-theme] .simple-chat-shell .chat-content #message-scroll {
+    overflow-anchor: none; overscroll-behavior-y: contain; touch-action: pan-y pinch-zoom;
+  }
+  .simple-chat-shell .chat-content .ios-latest:not([hidden]) {
+    display: grid !important; place-items: center; position: absolute; z-index: 6;
+    inset: auto max(14px,env(safe-area-inset-right)) calc(62px + env(safe-area-inset-bottom)) auto;
+    min-width: 44px; min-height: 44px; border: 1px solid var(--ios-line); border-radius: 50%;
+    background: var(--ios-glass); color: var(--ios-blue); box-shadow: 0 3px 14px #0002;
+    -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  }
+  html.keyboard-open .simple-chat-shell .chat-content .ios-latest:not([hidden]) { bottom: 57px; }
+  .simple-chat-shell .chat-content :is(.message,.message-body) { position: relative; }
+  .simple-chat-shell .chat-content .ios-bubble-time {
+    position: absolute; right: 0; bottom: 6px; width: 64px; display: block;
+    opacity: 0; visibility: hidden; pointer-events: none; text-align: right;
+    font-size: 11px; color: var(--ios-sub); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .simple-chat-shell .chat-content:is(.ios-drag-time,.ios-show-times) .ios-bubble-time { opacity: 1; visibility: visible; }
+  .simple-chat-shell .chat-content.ios-drag-time .ios-bubble-time { transform: translateX(calc(70px - var(--timestamp-reveal,0px))); }
+  .simple-chat-shell .chat-content.ios-drag-time .message.mine .message-body { transform: translateX(calc(-1 * var(--timestamp-reveal,0px))); }
+  .simple-chat-shell .chat-content.ios-show-times:not(.ios-drag-time) .message.mine .message-body { transform: translateX(-69px); }
+  .simple-chat-shell .chat-content .message-body { max-width: min(80%, calc(100% - 70px), 620px); }
+  html[data-theme] .simple-chat-shell .chat-content #typing-label { height: 0; min-height: 0; padding: 0; margin: 0; position: relative; overflow: visible; flex: none; z-index: 4; }
+  html[data-theme] .simple-chat-shell .chat-content #typing-label .ios-typing-dots {
+    position: absolute; bottom: 9px; left: max(13px,env(safe-area-inset-left));
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 1px 4px; height: 15px; background: transparent; box-shadow: none;
+  }
+  .ios-typing-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--ios-sub); animation: vela-typing-pulse 1.05s infinite ease-in-out; }
+  .ios-typing-dots i:nth-child(2) { animation-delay: .13s; }
+  .ios-typing-dots i:nth-child(3) { animation-delay: .26s; }
+  .simple-chat-shell .ios-call-compose {
+    position: absolute; right: max(10px,env(safe-area-inset-right)); top: calc(10px + env(safe-area-inset-top));
+    display: grid; place-items: center; width: 44px; height: 44px;
+    border: 1px solid #ffffff26; color: #fff; background: #24262ba1; border-radius: 100px;
+    -webkit-backdrop-filter: blur(25px); backdrop-filter: blur(25px); pointer-events: auto;
+  }
+  .simple-chat-shell #ios-call-time { display: block; font-size: 11px; margin-top: 2px; opacity: .78; font-variant-numeric: tabular-nums; }
+}
+@keyframes vela-typing-pulse {
+  0%, 55%, 100% { transform: translateY(0); opacity: .58; }
+  27% { transform: translateY(-2px); opacity: 1; }
+}
+@media (prefers-reduced-motion:reduce) { .ios-typing-dots i { animation: none; } }
