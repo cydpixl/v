@@ -1,3 +1,4 @@
+import {openCameraStream} from './camera-devices.mjs';
 import {SpeechGate} from './speech-gate.js';
 import {socketURL} from './config.js';
 import {mediaError} from './util.js';
@@ -76,7 +77,7 @@ export class CallEngine extends EventTarget{
   const link=this.peer(uid);if(this.user.uid<uid)await link.offer();this.change();
  }
  recoverCamera(delay=500){
-  if(this.closed||!this.cameraWanted||this.cameraRecoveryTimer)return;
+  if(this.closed||!this.cameraWanted||this.cameraSelecting||this.cameraRecoveryTimer)return;
   const generation=this.generation;
   this.cameraRecoveryTimer=setTimeout(async()=>{this.cameraRecoveryTimer=null;if(this.closed||this.generation!==generation||!this.cameraWanted)return;
    try{this.cameraRecoveryAttempts=(this.cameraRecoveryAttempts||0)+1;await this.enableCamera(true,{recovering:true});}
@@ -92,28 +93,58 @@ export class CallEngine extends EventTarget{
   track.onmute=()=>{clearTimeout(this.cameraMutedTimer);this.cameraMutedTimer=setTimeout(()=>{if(this.camera===stream&&track.muted&&!document.hidden&&this.cameraWanted)this.recoverCamera();},6000);};
   track.onunmute=()=>{clearTimeout(this.cameraMutedTimer);this.change();};
  }
- async enableCamera(enabled=!this.cameraWanted,{recovering=false}={}){
-  const request=this.cameraRequest=(this.cameraRequest||0)+1,generation=this.generation;this.cameraWanted=enabled;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);
+ async enableCamera(enabled=!this.cameraWanted,{recovering=false,selection}={}){
+  const request=this.cameraRequest=(this.cameraRequest||0)+1,generation=this.generation;
+  const current=()=>!this.closed&&this.generation===generation&&request===this.cameraRequest;
+  this.cameraWanted=enabled;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);
   if(!enabled){this.camera?.getTracks().forEach(t=>t.stop());this.camera=null;await Promise.all([...this.links.values()].map(l=>l.replace('camera',null)));this.publish();this.change();return;}
-  const video={deviceId:this.settings.camera?{exact:this.settings.camera}:undefined,facingMode:this.settings.facing?{ideal:this.settings.facing}:undefined,width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30}};
-  let stream;try{try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video});}
-   catch(error){if(!this.settings.camera||!['NotFoundError','OverconstrainedError'].includes(error.name))throw error;stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...video,deviceId:undefined}});}
-  }catch(error){if(!recovering&&request===this.cameraRequest)this.cameraWanted=!!this.camera?.getVideoTracks().some(t=>t.readyState==='live');throw error;}
-  if(this.closed||this.generation!==generation||request!==this.cameraRequest||!this.cameraWanted){stream.getTracks().forEach(t=>t.stop());return}
-  const old=this.camera,track=stream.getVideoTracks()[0];this.camera=stream;this.cameraRecoveryAttempts=0;this.settings.camera=track.getSettings().deviceId||this.settings.camera;track.contentHint='motion';this.watchCamera(stream);
+  const old=this.camera,oldTrack=old?.getVideoTracks()[0],oldSettings=oldTrack?.getSettings()||{};
+  const previous={deviceId:oldSettings.deviceId||this.settings.camera,facingMode:oldSettings.facingMode||this.settings.facing};
+  const target=selection?{...selection,strict:true}:{deviceId:this.settings.camera,facingMode:this.settings.facing};
+  const open=p=>openCameraStream(navigator.mediaDevices,p);
+  let stream,switchError;
+  try{
+   try{stream=await open(target);}
+   catch(error){
+    if(!selection||!current())throw error;
+    // Some devices cannot open two physical cameras at the same time.
+    if(oldTrack?.readyState==='live'&&['NotReadableError','AbortError'].includes(error.name)){
+     old.getTracks().forEach(t=>t.stop());
+     try{stream=await open(target);}catch(retry){switchError=retry;}
+    }else switchError=error;
+    if(switchError){
+     if(!current())return;
+     if(oldTrack?.readyState==='live'&&!oldTrack.muted)throw switchError;
+     // A failed switch must not change the selected camera preference or the mic.
+     if(oldTrack)try{stream=await open(previous);}catch{}
+     if(!stream){
+      this.camera=null;this.cameraWanted=false;
+      await Promise.allSettled([...this.links.values()].map(l=>l.replace('camera',null)));
+      if(current()){this.publish();this.change();}
+      throw switchError;
+     }
+    }
+   }
+  }catch(error){if(!recovering&&current())this.cameraWanted=!!this.camera?.getVideoTracks().some(t=>t.readyState==='live');throw error;}
+  if(!current()||!this.cameraWanted){stream.getTracks().forEach(t=>t.stop());return;}
+  const track=stream.getVideoTracks()[0],settings=track.getSettings(),chosen=switchError?previous:target;
+  this.camera=stream;this.cameraRecoveryAttempts=0;
+  this.settings.camera=settings.deviceId||chosen.deviceId||'';
+  this.settings.facing=settings.facingMode||chosen.facingMode||'';
+  track.contentHint='motion';this.watchCamera(stream);
   await Promise.allSettled([...this.links.values()].map(l=>l.replace('camera',track).catch(()=>l.recover())));old?.getTracks().forEach(t=>t.stop());
-  if(this.closed||this.generation!==generation||request!==this.cameraRequest)return;
+  if(!current())return;
   this.publish();this.change();
+  if(switchError)throw switchError;
+  return track;
  }
- async flipCamera(){
-  if(!this.camera)throw Error('Turn on your camera before flipping it.');
-  const track=this.camera.getVideoTracks()[0],current=track?.getSettings().deviceId,devices=(await navigator.mediaDevices.enumerateDevices()).filter(device=>device.kind==='videoinput');
-  const index=devices.findIndex(device=>device.deviceId===current);
-  if(devices.length>1){const next=devices[(index+1+devices.length)%devices.length];this.settings.camera=next.deviceId;this.settings.facing='';}
-  else{this.settings.facing=this.settings.facing==='environment'?'user':'environment';this.settings.camera='';}
-  await this.enableCamera(true);
-  const active=this.camera?.getVideoTracks()[0];this.settings.camera=active?.getSettings().deviceId||this.settings.camera;this.settings.facing=active?.getSettings().facingMode||this.settings.facing;
-  return active?.label||'Camera';
+ async selectCamera(selection){
+  if(this.closed||!this.info)throw Error('Join a call before choosing a camera.');
+  if(!selection?.deviceId&&!selection?.facingMode)throw Error('Choose an available camera.');
+  if(this.cameraSelecting)throw Error("A camera switch is already in progress.");
+  const selectionRequest=this.cameraSelecting={};
+  try{return await this.enableCamera(true,{selection});}
+  finally{if(this.cameraSelecting===selectionRequest)this.cameraSelecting=null;}
  }
  async processMic(raw,generation=this.generation){this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=raw;const context=this.audioContext??=new AudioContext({latencyHint:'interactive'});await context.resume();if(this.closed||this.generation!==generation||this.audioContext!==context){raw.getTracks().forEach(t=>t.stop());return null;}this.micSource?.disconnect();this.inputGain?.disconnect();this.micSource=context.createMediaStreamSource(raw);this.inputGain=context.createGain();const destination=context.createMediaStreamDestination();this.micSource.connect(this.inputGain);this.inputGain.connect(destination);this.setInputVolume(this.settings.inputVolume??100);this.monitorSpeech(this.user.uid,destination.stream);return destination.stream;}
  setInputVolume(value){if(this.inputGain)this.inputGain.gain.setTargetAtTime(Math.max(0,Math.min(2,value/100)),this.audioContext.currentTime,.015);}
@@ -148,7 +179,7 @@ export class CallEngine extends EventTarget{
   }finally{this.collecting=false;}
  }
  async leave({transferred=false,keepalive=false}={}){
-  if(this.closed)return;const id=this.info?.id,device=this.device;this.closed=true;this.cameraWanted=false;this.lifecycle?.abort();this.reconnecting=false;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);this.generation=(this.generation||0)+1;this.cameraRequest=(this.cameraRequest||0)+1;for(const d of this.speechDetectors.values())d.stop();this.speechDetectors.clear();this.speaking.clear();clearInterval(this.statsTimer);clearInterval(this.pingTimer);clearTimeout(this.reconnectTimer);const socket=this.socket;this.socket=null;this.cancelConnect?.();this.cancelConnect=null;if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;socket.close(1000,'Left call');}for(const link of this.links.values())link.close();this.links.clear();this.retiredPeerEpochs.clear();for(const stream of [this.mic,this.camera,this.screen])stream?.getTracks().forEach(t=>t.stop());this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=null;this.audioContext?.close().catch(()=>{});this.audioContext=null;this.mic=this.camera=this.screen=null;this.remote.clear();this.wakeLock?.release().catch(()=>{});this.info=null;this.status='';this.change();if(id&&!transferred)await this.api('/calls/'+id+'/leave',{method:'POST',keepalive,body:{device}}).catch(()=>{});
+  if(this.closed)return;const id=this.info?.id,device=this.device;this.closed=true;this.cameraWanted=false;this.cameraSelecting=null;this.lifecycle?.abort();this.reconnecting=false;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);this.generation=(this.generation||0)+1;this.cameraRequest=(this.cameraRequest||0)+1;for(const d of this.speechDetectors.values())d.stop();this.speechDetectors.clear();this.speaking.clear();clearInterval(this.statsTimer);clearInterval(this.pingTimer);clearTimeout(this.reconnectTimer);const socket=this.socket;this.socket=null;this.cancelConnect?.();this.cancelConnect=null;if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;socket.close(1000,'Left call');}for(const link of this.links.values())link.close();this.links.clear();this.retiredPeerEpochs.clear();for(const stream of [this.mic,this.camera,this.screen])stream?.getTracks().forEach(t=>t.stop());this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=null;this.audioContext?.close().catch(()=>{});this.audioContext=null;this.mic=this.camera=this.screen=null;this.remote.clear();this.wakeLock?.release().catch(()=>{});this.info=null;this.status='';this.change();if(id&&!transferred)await this.api('/calls/'+id+'/leave',{method:'POST',keepalive,body:{device}}).catch(()=>{});
  }
 }
 class Peer{
