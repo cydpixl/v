@@ -20,3 +20,6 @@
 .message-body .gif-attachment{display:block;width:360px;max-width:100%;height:auto;max-height:340px;object-fit:contain;margin:8px 0}
 .expression-picker.expression-media-picker{width:530px;max-width:calc(100vw - 24px)}
 .expression-media-picker .expression-send img{max-height:210px}
+
+.gif-message [hidden]{display:none!important}
+.gif-load-status{color:var(--muted);font-size:.85rem;margin:.4rem 0;text-align:left}
