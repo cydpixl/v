@@ -2,7 +2,7 @@
 // symbol: phone = voice call, video camera = video call, monitor-up = share.
 import {
   MessageCircle, MessagesSquare, Users, UserPlus, UserCheck, UserX, Phone, PhoneOff, PhoneIncoming,
-  Video, VideoOff, Mic, MicOff, Headphones, HeadphoneOff, Settings, Plus, Search, Pin, PinOff,
+  Camera, Video, VideoOff, Mic, MicOff, Headphones, HeadphoneOff, Settings, Plus, Search, Pin, PinOff,
   ChevronDown, ChevronLeft, ChevronRight, X, Ellipsis, MonitorUp, MonitorX, Maximize, Minimize, Maximize2,
   Minimize2, Volume2, VolumeX, Smile, SmilePlus, Paperclip, SendHorizontal, Check, CheckCheck, ArrowLeft,
   ArrowDown, LogOut, Copy, Reply, Forward, Trash2, Pencil, Bookmark, BookmarkCheck, Bell, BellOff,
@@ -16,7 +16,7 @@ import {
 
 const map = {
   chat: MessageCircle, chats: MessagesSquare, users: Users, addUser: UserPlus, userCheck: UserCheck,
-  userX: UserX, phone: Phone, hangup: PhoneOff, incoming: PhoneIncoming, video: Video, videoOff: VideoOff,
+  userX: UserX, phone: Phone, hangup: PhoneOff, incoming: PhoneIncoming, video: Video, videoOff: VideoOff, camera: Camera,
   mic: Mic, micOff: MicOff, headphones: Headphones, deafen: HeadphoneOff, settings: Settings, plus: Plus,
   search: Search, pin: Pin, unpin: PinOff, down: ChevronDown, back: ChevronLeft, next: ChevronRight,
   close: X, more: Ellipsis, share: MonitorUp, stopShare: MonitorX, fullscreen: Maximize,

@@ -879,3 +879,19 @@ body.call-expanded.stage-here .call-resize { display: none; }
 @media (display-mode: standalone) { .side-head { padding-top: max(16px, env(safe-area-inset-top)); } }
 
 .gif-label { font: 800 10.5px/1 var(--font); letter-spacing: .04em; padding: 3px 4px; border: 1.8px solid currentColor; border-radius: 5px; }
+
+/* Photo capture follows the app's native modal, surfaces, and accent. */
+.composer .camera-btn { flex: none; }
+.chat-camera .modal-body { display: grid; gap: 13px; }
+.chat-camera-toolbar { display: flex; justify-content: flex-start; }
+.chat-camera-choice { display: flex; gap: 8px; align-items: center; min-width: 0; max-width: 100%; color: var(--text-2); background: var(--bg-2); border: 1px solid var(--line); border-radius: 14px; padding: 5px 8px 5px 12px; font-size: 13px; font-weight: 650; }
+.chat-camera-choice select { min-width: 0; max-width: min(295px, 54vw); min-height: 36px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 4px 8px; }
+.chat-camera-preview { display: grid; place-items: center; position: relative; overflow: hidden; isolation: isolate; aspect-ratio: 4/3; max-height: 55dvh; background: #101219; border-radius: 18px; border: 1px solid var(--line); }
+.chat-camera-preview :is(video,img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.chat-camera-preview [role=status] { z-index: 1; max-width: 33ch; padding: 1rem; text-align: center; color: #f5f6fa; }
+.chat-camera .chat-camera-actions { margin: 0; }
+.chat-camera-note { margin: 0; font-size: 12px; text-align: right; }
+@media (max-width: 460px) {
+  .composer .camera-btn { width: 38px !important; height: 38px !important; }
+  .chat-camera-preview { max-height: 48dvh; }
+}

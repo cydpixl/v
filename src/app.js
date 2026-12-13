@@ -267,7 +267,7 @@ function onClick(ev) {
     'reply': () => startReply(id), 'edit': () => startEdit(id), 'react-menu': () => reactMenu(el, id), 'msg-menu': () => messageMenu(el, id),
     'retry': () => {const m = S.outbox.find(x => x.id === id); if (m) {m.failed = false; m.retryAt = 0; outbox.flush(); renderMessages();}},
     'discard': () => {S.outbox = S.outbox.filter(x => x.id !== id); persistOutbox(); renderMessages();},
-    'cancel-reply': () => {S.reply = null; renderReply();}, 'attach': () => attachMenu(el), 'emoji': () => openPicker(el, {tab: 'emoji', api, onEmoji: insertText, onGif: sendGif}),
+    'cancel-reply': () => {S.reply = null; renderReply();}, 'attach': () => attachMenu(el), 'chat-camera': openPhotoCapture, 'emoji': () => openPicker(el, {tab: 'emoji', api, onEmoji: insertText, onGif: sendGif}),
     'gif': () => openPicker(el, {tab: 'gif', api, onEmoji: insertText, onGif: sendGif}), 'remove-upload': () => {S.uploads = S.uploads.filter(u => u.id !== id); renderTray();},
     'friend-tab': () => {S.friendTab = el.dataset.tab; renderFriends();}, 'message-user': () => act(() => chatWith(id)), 'call-user': () => act(async () => {await chatWith(id); await callUI.start(S.active, 'voice');}),
     'friend-menu': () => friendMenu(el, id), 'accept': () => friendAction(id, 'accept'), 'decline': () => friendAction(id, 'decline'), 'cancel': () => friendAction(id, 'cancel'),
@@ -583,7 +583,7 @@ function openMedia(el) {
 
 // ---------------------------------------------------------------- composer
 function composerHTML() {
-  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray"></div><div class="composer-row">${iconButton('plus', 'Attach files', 'data-a="attach" class="icon-btn attach-btn"')}<div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message"></textarea><div class="input-tools"><button type="button" class="icon-btn" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 20)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
+  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray"></div><div class="composer-row">${iconButton('plus', 'Attach files', 'data-a="attach" class="icon-btn attach-btn"')}${iconButton('camera', 'Take a photo', 'data-a="chat-camera" class="icon-btn camera-btn"', 20)}<div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message"></textarea><div class="input-tools"><button type="button" class="icon-btn" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 20)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
 }
 function bindComposer() {
   const input = $('#composer'), form = $('#composer-form');
@@ -613,8 +613,18 @@ function insertText(text) {
   input.dispatchEvent(new Event('input'));
   input.focus();
 }
+async function openPhotoCapture() {
+  const cid = S.active;
+  if (!cid || active()?.communicationBlocked) return;
+  const {openChatCamera} = await import('./chat-camera.js');
+  if (S.active !== cid || active()?.communicationBlocked) return;
+  openChatCamera({preferred: S.prefs.camera, onAttach: file => {
+    if (S.active !== cid || active()?.communicationBlocked) return toast('Return to the original conversation to take a new photo.');
+    void uploadFiles([file]);
+  }});
+}
 function attachMenu(anchor) {
-  menu(anchor, [{label: 'Upload a file', icon: 'attach', hint: 'Up to 10 files', run: () => $('#file-input').click()}, {label: 'Photo or video', icon: 'image', run: () => {const f = $('#file-input'); f.accept = 'image/*,video/*'; f.click(); setTimeout(() => f.accept = '', 1000);}}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="gif"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif})}, 'sep', {label: 'Upload manager', icon: 'download', run: () => queue.open()}]);
+  menu(anchor, [{label: 'Upload a file', icon: 'attach', hint: 'Up to 10 files', run: () => $('#file-input').click()}, {label: 'Take a photo', icon: 'camera', run: openPhotoCapture}, {label: 'Photo or video', icon: 'image', run: () => {const f = $('#file-input'); f.accept = 'image/*,video/*'; f.click(); setTimeout(() => f.accept = '', 1000);}}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="gif"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif})}, 'sep', {label: 'Upload manager', icon: 'download', run: () => queue.open()}]);
 }
 function renderReply() {
   const bar = $('#reply-bar');
