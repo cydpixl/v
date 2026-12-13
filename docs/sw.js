@@ -1,9 +1,9 @@
 // Vela owns only its scoped shell cache. Private API/media responses bypass it.
-const VERSION='pwa-863144e3e876';
+const VERSION='pwa-89098afe603b';
 const PREFIX='vela-shell-';
 const CACHE=PREFIX+VERSION;
 const ROOT=new URL('./',self.registration.scope).href;
-const PRECACHE=["./","./manifest.webmanifest","./favicon.svg","./vela-mark.svg","./icons/icon-192.png","./icons/icon-512.png","./icons/apple-touch-icon.png","./icons/maskable-512.png","./vela-smtc.js?v=compact-shell-20261101","./vela-smtc.css","./fonts/gg-sans-400.woff2","./fonts/gg-sans-500.woff2","./fonts/gg-sans-600.woff2","./fonts/gg-sans-700.woff2","./assets/hls.worker-DX51GcGk.js","./assets/index-Cf486xHP.css","./assets/cinema-app-DEoLKeye.css","./assets/spectrum-app-Dw8kBxAW.css","./assets/live-studio-S_l0dUWU.css","./assets/youtube-app-CFCJJUkI.css","./assets/nova-app-CC5u5CAC.css","./assets/workspace-apps-Bq4OR2jM.css","./assets/app-studio-yFqWHgNd.css","./assets/date-app-CdrnQ2B5.css","./assets/daily-thoughts-app-B_nnSrMJ.css","./assets/game-CsJqrJ4V.css","./assets/firebase-D7Ss1MwW.js","./assets/index-CXxIZqfb.js","./assets/cinema-app-C3PLdW55.js","./assets/call_calling-lCbVaN_l.js","./assets/call_ringing-DsEAApMW.js","./assets/camera_off-3Z-iK1YV.js","./assets/camera_on-CLtybwQe.js","./assets/deafen-B6kj_9kv.js","./assets/disconnect-CAYtlup-.js","./assets/message1-lsOerhd5.js","./assets/mute-BcRFXE7G.js","./assets/stream_ended-BD7JY2e7.js","./assets/stream_started-Bs70LHCf.js","./assets/undeafen-D3ROIJNg.js","./assets/unmute-lDKSm5uX.js","./assets/user_join-D_OxTIH8.js","./assets/user_leave-CNZyyO_h.js","./assets/spectrum-app-C19cVbdx.js","./assets/live-studio-D9VVDrZd.js","./assets/youtube-app-CmaJkiE3.js","./assets/nova-app-Bs--2Sbu.js","./assets/desmos-app-DihrwpuF.js","./assets/app-studio-BFArD76p.js","./assets/date-app-D5g8gJEP.js","./assets/daily-thoughts-app-7YwaxQZk.js","./assets/game-BOhtoSpP.js","./assets/flick-game-Cog55LDo.js","./assets/hls-DjQ5pqwu.js","./assets/hls.worker-BU9d3XDG.js","./assets/bot-worker-CDGfK6Cp.js","./assets/__vite-browser-external-9wXp6ZBx.js","./assets/movie-conversion.worker-C6TdRKKC.js","./assets/call-replay.worker-BXCeDE0G.js"];
+const PRECACHE=["./","./manifest.webmanifest","./favicon.svg","./vela-mark.svg","./icons/icon-192.png","./icons/icon-512.png","./icons/apple-touch-icon.png","./icons/maskable-512.png","./assets/index-DxdOx7N2.css","./assets/firebase-DyULIRGG.js","./assets/index-BlPoaWcI.js"];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(PRECACHE)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith(PREFIX)&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
@@ -12,10 +12,6 @@ self.addEventListener('fetch',event=>{
  // The aquarium archive is an independent site. Never cache or replace its
  // standalone video pages with the Vela PWA shell.
  if(url.pathname.startsWith(new URL('aq/',ROOT).pathname))return;
- // Nested shop pages must never replace the Vela app shell in its cache.
- if(url.pathname.startsWith(new URL('shop/',ROOT).pathname)){
-  event.respondWith((async()=>{const cache=await caches.open(CACHE);try{const response=await fetch(request);if(response.ok)event.waitUntil(cache.put(request,response.clone()));return response;}catch{return await cache.match(request,{ignoreVary:true})||new Response('Reconnect to open the shop.',{status:503,headers:{'Content-Type':'text/plain'}});}})());return;
- }
  if(request.mode==='navigate'){
   event.respondWith((async()=>{
    const cache=await caches.open(CACHE);

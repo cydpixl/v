@@ -1,48 +1,24 @@
 {
+  "id": "./",
   "name": "Vela",
   "short_name": "Vela",
-  "description": "Private messages, calls and movie nights with friends.",
+  "description": "Private messages, voice and video calls with friends.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b0d10",
-  "theme_color": "#0b0d10",
-  "categories": [
-    "social",
-    "entertainment"
-  ],
+  "background_color": "#0e0f13",
+  "theme_color": "#4f5ffa",
+  "categories": ["social", "communication"],
+  "launch_handler": { "client_mode": "focus-existing" },
   "icons": [
-    {
-      "src": "icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/maskable-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    }
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "vela-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ],
   "shortcuts": [
-    {
-      "name": "Messages",
-      "short_name": "Messages",
-      "url": "./"
-    },
-    {
-      "name": "Movies",
-      "short_name": "Movies",
-      "url": "./?open=movies"
-    }
-  ],
-  "id": "./"
+    { "name": "New message", "short_name": "New", "url": "./?new=1", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Friends", "short_name": "Friends", "url": "./?view=friends", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
 }

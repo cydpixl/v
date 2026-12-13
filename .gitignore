@@ -13,3 +13,5 @@ RELEASE.md
 
 .private/
 worker-configuration.d.ts
+qa-shots/
+dist-gh/

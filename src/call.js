@@ -153,13 +153,18 @@ export class CallEngine extends EventTarget{
  setPushToTalk(active){if(!this.settings.pushToTalk||!this.info)return;const muted=!active;if(this.muted===muted)return;this.muted=muted;if(muted)this.speaking.set(this.user.uid,false);this.mic?.getAudioTracks().forEach(track=>track.enabled=active);this.publish();this.change();}
  playSound(sound){if(!['message1','camera_on','stream_started','user_join'].includes(sound))return false;return this.send({type:'sound',sound});}
  toggleDeafen(){this.deafened=!this.deafened;if(this.deafened&&!this.muted){this.restoreMic=true;this.toggleMute()}else if(!this.deafened&&this.restoreMic){this.restoreMic=false;this.toggleMute()}this.publish();this.change();}
- async startShare({quality='auto',mode='motion',audio=true}={}){
+ async startShare({quality='auto',mode='motion',audio=true,fps=0,surface=''}={}){
   if(this.closed)throw Error('Join a call before sharing.');
-  const generation=this.generation,q=QUALITY[quality]||QUALITY.auto;
-  const stream=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:q.width},height:{ideal:q.height},frameRate:{ideal:mode==='text'?30:q.frameRate,max:mode==='text'?30:q.frameRate}},audio:audio?{echoCancellation:false,noiseSuppression:false,autoGainControl:false}:false,systemAudio:audio?'include':'exclude',surfaceSwitching:'include',selfBrowserSurface:'exclude',monitorTypeSurfaces:'include'});
+  const generation=this.generation,q=QUALITY[quality]||QUALITY.auto,rate=fps>0?fps:mode==='text'?30:q.frameRate;
+  const stream=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:q.width},height:{ideal:q.height},frameRate:{ideal:rate,max:rate},...(surface?{displaySurface:surface}:{})},audio:audio?{echoCancellation:false,noiseSuppression:false,autoGainControl:false}:false,systemAudio:audio?'include':'exclude',surfaceSwitching:'include',selfBrowserSurface:'exclude',monitorTypeSurfaces:'include'});
   if(this.closed||this.generation!==generation){stream.getTracks().forEach(t=>t.stop());return;}
-  const old=this.screen;this.screen=stream;this.shareOptions={quality,mode,audio};const video=stream.getVideoTracks()[0];video.contentHint=mode==='text'?'detail':'motion';video.onended=()=>{if(this.screen===stream)this.stopShare()};
+  const old=this.screen;this.screen=stream;this.shareOptions={quality,mode,audio,fps,surface};const video=stream.getVideoTracks()[0];video.contentHint=mode==='text'?'detail':'motion';video.onended=()=>{if(this.screen===stream)this.stopShare()};
   await Promise.all([...this.links.values()].flatMap(l=>[l.replace('screen',video),l.replace('screenAudio',stream.getAudioTracks()[0]||null)]));old?.getTracks().forEach(t=>t.stop());this.publish();this.change();
+ }
+ async tuneShare({quality,mode,fps}={}){
+  if(!this.screen)return;const o={...this.shareOptions,...(quality?{quality}:{}),...(mode?{mode}:{}),...(fps!==undefined?{fps}:{})},q=QUALITY[o.quality]||QUALITY.auto,rate=o.fps>0?o.fps:o.mode==='text'?30:q.frameRate,video=this.screen.getVideoTracks()[0];
+  if(video){video.contentHint=o.mode==='text'?'detail':'motion';await video.applyConstraints({width:{ideal:q.width},height:{ideal:q.height},frameRate:{ideal:rate,max:rate}}).catch(()=>{});}
+  this.shareOptions=o;for(const link of this.links.values())link.tune?.();this.change();
  }
  async stopShare(){const old=this.screen;this.screen=null;await Promise.all([...this.links.values()].flatMap(l=>[l.replace('screen',null),l.replace('screenAudio',null)]));old?.getTracks().forEach(t=>t.stop());this.publish();this.change();}
  monitorSpeech(uid,stream){this.speechDetectors.get(uid)?.stop();if(!this.audioContext||!stream.getAudioTracks().length)return;const source=this.audioContext.createMediaStreamSource(stream),filter=this.audioContext.createBiquadFilter(),analyser=this.audioContext.createAnalyser();filter.type='bandpass';filter.frequency.value=1200;filter.Q.value=.5;analyser.fftSize=1024;source.connect(filter);filter.connect(analyser);const buffer=new Float32Array(1024),gate=new SpeechGate();const timer=setInterval(()=>{analyser.getFloatTimeDomainData(buffer);let mean=0;for(const x of buffer)mean+=x;mean/=buffer.length;let sum=0;for(const x of buffer)sum+=(x-mean)**2;const enabled=uid===this.user.uid?!this.muted:this.remote.get(uid)?.state?.mic!==false;const speaking=gate.sample(Math.sqrt(sum/buffer.length),enabled&&!this.closed);if(this.speaking.get(uid)!==speaking){this.speaking.set(uid,speaking);this.dispatchEvent(new Event('speaking'))}},20);this.speechDetectors.set(uid,{stop(){clearInterval(timer);source.disconnect();filter.disconnect();analyser.disconnect()}});}
@@ -238,7 +243,7 @@ class Peer{
    if(this.engine.closed||this.pc.signalingState==='closed')return;
    for(const [kind,tx]of Object.entries(this.transceivers)){const sender=tx.sender;if(!sender.track)continue;
     try{const params=sender.getParameters();if(!params.encodings?.length)continue;
-     const desired=senderEnvelope(kind,{peers:this.engine.links.size,reduced:this.reduced,available:this.available,screen:!!this.engine.screen,quality:this.engine.shareOptions?.quality,mode:this.engine.shareOptions?.mode});
+     const desired=senderEnvelope(kind,{peers:this.engine.links.size,reduced:this.reduced,available:this.available,screen:!!this.engine.screen,quality:this.engine.shareOptions?.quality,fps:this.engine.shareOptions?.fps,mode:this.engine.shareOptions?.mode});
      const changed=Object.entries(desired).some(([key,value])=>params.encodings[0][key]!==value);
      if(!changed)continue;Object.assign(params.encodings[0],desired);
      if(kind==='camera'||kind==='screen')params.degradationPreference=kind==='screen'&&this.engine.shareOptions?.mode==='text'?'maintain-resolution':'maintain-framerate';
