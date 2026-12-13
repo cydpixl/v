@@ -161,7 +161,7 @@ async function startup(fbUser, profile) {
     S.outbox = readJSON('vela.outbox.' + S.user.uid, []);
     engine = new CallEngine({api, user: S.user, settings: S.prefs});
     watch = createWatchTogether({api, engine, S, user, host: () => callUI.stageTileHost()});
-    callUI = createCallUI({engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch, notify, profile: showProfile, openSettings: page => settings(page), onChange: () => {renderSideCall(); placeStage(false);}, onClock: status => {const s = $('#side-call small'); if (s) s.textContent = status;}});
+    callUI = createCallUI({engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch, notify, profile: showProfile, openSettings: page => settings(page), onChange: () => {renderSideCall(); placeStage(false);}, onClock: status => {const s = $('#side-call small'), c = conversation(engine.info?.conversation); if (s) s.textContent = title(c) + ' · ' + status;}});
     queue = createUploadQueue({api, self: () => S.user, modal, toast, onReady: async (job, {explicit} = {}) => {if (explicit && job.conversation !== S.active) await openChat(job.conversation); if (job.conversation !== S.active || !job.upload) return toast(job.name + ' is ready in Uploads.'); if (!S.uploads.some(u => u.id === job.upload.id)) S.uploads.push(job.upload); renderTray();}});
     shell();
     document.body.append(callUI.float, callUI.ring);
@@ -309,10 +309,19 @@ function renderSideCall() {
   const box = $('#side-call');
   if (!box) return;
   const info = engine?.info;
-  if (!info) {box.innerHTML = ''; return;}
+  if (!info) {box.innerHTML = ''; delete box.dataset.call; return;}
+  if (box.dataset.call !== info.id) {
+    box.dataset.call = info.id;
+    box.innerHTML = `<div class="side-call"><button class="sc-info" data-a="go-call"><span class="live-dot"></span><span><strong></strong><small></small></span></button><div class="sc-actions">${iconButton('mic', 'Mute', 'data-a="mute-call" data-sc="mute"', 18)}${iconButton('headphones', 'Deafen', 'data-a="deafen-call" data-sc="deafen"', 18)}${iconButton('hangup', 'Leave call', 'data-a="leave-call" class="icon-btn danger"', 18)}</div></div>`;
+  }
   const c = conversation(info.conversation);
-  box.innerHTML = `<div class="side-call"><button class="sc-info" data-a="go-call"><span class="live-dot"></span><span><strong>${engine.status === 'Connected' ? 'Connected' : e(engine.status || 'Connecting')}</strong><small>${e(title(c))}</small></span></button><div class="sc-actions">${iconButton(engine.muted ? 'micOff' : 'mic', engine.muted ? 'Unmute' : 'Mute', `data-a="mute-call" class="icon-btn ${engine.muted ? 'off' : ''}"`, 18)}${iconButton(engine.deafened ? 'deafen' : 'headphones', engine.deafened ? 'Undeafen' : 'Deafen', `data-a="deafen-call" class="icon-btn ${engine.deafened ? 'off' : ''}"`, 18)}${iconButton('hangup', 'Leave call', 'data-a="leave-call" class="icon-btn danger"', 18)}</div></div>`;
-  const mb = $('#me-bar [data-a="mute-call"]'); if (mb) {mb.innerHTML = icon(engine.muted ? 'micOff' : 'mic', 18); mb.classList.toggle('off', engine.muted);}
+  const set = (sel, text) => {const n = box.querySelector(sel); if (n && n.textContent !== text) n.textContent = text;};
+  set('strong', engine.status === 'Connected' ? 'Connected' : engine.status || 'Connecting');
+  if (!box.querySelector('small').textContent) set('small', title(c));
+  const flip = (sel, on, ic, label) => {const b = box.querySelector(sel); if (b.dataset.on !== String(on)) {b.dataset.on = on; b.innerHTML = icon(ic, 18); b.classList.toggle('off', on); b.setAttribute('aria-label', label); b.dataset.tip = label;}};
+  flip('[data-sc="mute"]', engine.muted, engine.muted ? 'micOff' : 'mic', engine.muted ? 'Unmute' : 'Mute');
+  flip('[data-sc="deafen"]', engine.deafened, engine.deafened ? 'deafen' : 'headphones', engine.deafened ? 'Undeafen' : 'Deafen');
+  const mb = $('#me-bar [data-a="mute-call"]'); if (mb && mb.dataset.on !== String(engine.muted)) {mb.dataset.on = engine.muted; mb.innerHTML = icon(engine.muted ? 'micOff' : 'mic', 18); mb.classList.toggle('off', engine.muted);}
 }
 function statusMenu(anchor) {
   const set = status => act(async () => {S.user = (await api('/me', {method: 'PUT', body: {status}})).user; renderMe();});
@@ -472,7 +481,7 @@ function reactionsHTML(m) {
   return `<div class="reactions">${[...groups].map(([emoji, uids]) => `<button class="reaction ${uids.includes(S.user.uid) ? 'mine' : ''}" data-react="${e(m.id)}" data-emoji="${emoji}" title="${e(uids.map(u => user(u).name).join(', '))}">${emoji}<span>${uids.length}</span></button>`).join('')}<button class="reaction add" data-a="react-menu" data-id="${e(m.id)}" aria-label="Add reaction">${icon('react', 15)}</button></div>`;
 }
 function messageHTMLFor(m, prev, next, byId, c) {
-  const mine = m.sender === S.user.uid;
+  const mine = isMine(m);
   const close = (a, b) => a && b && a.sender === b.sender && Math.abs(a.created - b.created) < 300000 && dayLabel(a.created) === dayLabel(b.created) && !b.deleted && !a.deleted && !b.reply_to;
   const first = !close(prev, m) || !!m.reply_to, last = !close(m, next);
   const sender = user(m.sender);
@@ -542,8 +551,11 @@ function renderReceipts() {
 }
 function bindThread() {
   const scroller = $('#thread');
-  let loadingOlder = false;
+  let loadingOlder = false, stick = true;
+  new ResizeObserver(() => {if (stick && !S.highlight) scroller.scrollTop = scroller.scrollHeight;}).observe(scroller);
+  new ResizeObserver(() => {if (stick && !S.highlight) scroller.scrollTop = scroller.scrollHeight;}).observe($('#messages'));
   scroller.addEventListener('scroll', () => {
+    stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     syncJump();
     if (scroller.scrollTop < 200 && S.more && !loadingOlder) {loadingOlder = true; loadMessages(true).finally(() => loadingOlder = false);}
   }, {passive: true});
@@ -807,6 +819,7 @@ async function onLive(d) {
 }
 
 // ---------------------------------------------------------------- message actions
+const isMine = m => !!m && (m.sender === S.user?.uid || m.sender === auth.currentUser?.uid);
 const findMsg = id => S.messages.find(m => m.id === id) || S.outbox.find(m => m.id === id);
 async function react(id, emoji) {
   if (!QUICK.includes(emoji)) return;

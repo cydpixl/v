@@ -156,6 +156,11 @@ try {
   await page.waitForSelector('.call-stage:not([hidden])');
   await page.waitForTimeout(2500);
   await shot(page, '14-call');
+  await page.click('.call-top [data-act="fullscreen"]');
+  await page.waitForTimeout(800);
+  await shot(page, '14b-call-fullscreen');
+  await page.evaluate(() => document.exitFullscreen().catch(() => {}));
+  await page.waitForTimeout(500);
   await page.click('.call-controls [data-act="share"]');
   await page.waitForSelector('.share-dialog');
   await shot(page, '15-share-dialog');

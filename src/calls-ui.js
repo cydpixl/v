@@ -193,7 +193,7 @@ export function createCallUI(ctx) {
   }
   function setLayout(next) {layout = next; localStorage.setItem('vela.call.layout', layout); update();}
   function layoutMenu(anchor) {
-    menu(anchor, [{header: 'Layout'}, {label: 'Auto', icon: 'sparkles', hint: 'Spotlight screens and speakers', active: layout === 'auto', run: () => setLayout('auto')}, {label: 'Grid', icon: 'grid', hint: 'Everyone the same size', active: layout === 'grid', run: () => setLayout('grid')}, {label: 'Spotlight', icon: 'speaker', hint: 'One big tile, others in a strip', active: layout === 'spotlight', run: () => setLayout('spotlight')}, 'sep', {label: S.prefs.hideNoVideo ? 'Show people without video' : 'Hide people without video', icon: 'users', run: () => {S.prefs.hideNoVideo = !S.prefs.hideNoVideo; savePrefs(); update();}}]);
+    menu(anchor, [{header: 'Layout'}, {label: 'Auto', icon: 'sparkles', hint: 'Grid, spotlight screen shares', active: layout === 'auto', run: () => setLayout('auto')}, {label: 'Grid', icon: 'grid', hint: 'Everyone the same size', active: layout === 'grid', run: () => setLayout('grid')}, {label: 'Spotlight', icon: 'speaker', hint: 'One big tile, others in a strip', active: layout === 'spotlight', run: () => setLayout('spotlight')}, 'sep', {label: S.prefs.hideNoVideo ? 'Show people without video' : 'Hide people without video', icon: 'users', run: () => {S.prefs.hideNoVideo = !S.prefs.hideNoVideo; savePrefs(); update();}}]);
   }
   function toggleExpand(force) {expanded = force ?? !expanded; document.body.classList.toggle('call-expanded', expanded); update();}
 
@@ -271,7 +271,9 @@ export function createCallUI(ctx) {
     const speakerKey = [...engine.speaking].find(([uid, v]) => v && uid !== S.user.uid)?.[0];
     if (speakerKey) lastSpeaker = speakerKey + '-camera';
     let spotKey = pinned;
-    if (!spotKey && (layout === 'spotlight' || (layout === 'auto' && screenTile))) spotKey = screenTile?.key || (videoTiles.find(t => !t.self)?.key) || lastSpeaker || visible.find(t => !t.self)?.key || visible[0]?.key;
+    if (!spotKey && layout === 'auto' && screenTile) spotKey = screenTile.key;
+    if (!spotKey && layout === 'spotlight') spotKey = screenTile?.key || (lastSpeaker && visible.some(t => t.key === lastSpeaker) ? lastSpeaker : null) || videoTiles.find(t => !t.self)?.key || visible.find(t => !t.self)?.key || visible[0]?.key;
+    if (visible.length < 2) spotKey = null;
     if (layout === 'grid' && !pinned) spotKey = null;
     stage.classList.toggle('has-spot', !!spotKey);
     stage.classList.toggle('voice-only', !videoTiles.length);
@@ -336,6 +338,7 @@ export function createCallUI(ctx) {
       if (a.srcObject && a.paused) a.play().catch(() => {});
     }
     for (const a of [...audios.children]) if (![...engine.remote.keys()].some(uid => a.dataset.a.startsWith(uid + '-'))) a.remove();
+    fitTiles();
     paintControls(outgoing);
     paintFloat(tiles, c);
     watch?.sync();
@@ -398,6 +401,19 @@ export function createCallUI(ctx) {
     if (slider) slider.oninput = () => {S.prefs.userVolumes = {...(S.prefs.userVolumes || {}), [t.uid]: +slider.value}; slider.nextElementSibling.textContent = slider.value + '%'; savePrefs(); update();};
   }
 
+  // Size grid tiles so they fill the stage evenly and stay centered (16:9, best column count).
+  function fitTiles() {
+    if (stage.classList.contains('has-spot')) return tilesBox.style.removeProperty('--tw');
+    const n = tilesBox.children.length, W = tilesBox.clientWidth, H = tilesBox.clientHeight, gap = 10;
+    if (!n || !W || !H) return;
+    // Pick the column count that gives the biggest 16:9 tiles, then stretch rows to use the full height.
+    let best = 0, bestCols = 1;
+    for (let cols = 1; cols <= n; cols++) {const rows = Math.ceil(n / cols), size = Math.min((W - gap * (cols - 1)) / cols, (H - gap * (rows - 1)) / rows * 16 / 9); if (size > best) {best = size; bestCols = cols;}}
+    const rows = Math.ceil(n / bestCols), w = (W - gap * (bestCols - 1)) / bestCols, h = Math.min((H - gap * (rows - 1)) / rows, w * 1.1);
+    tilesBox.style.setProperty('--tw', Math.floor(w) + 'px');
+    tilesBox.style.setProperty('--th', Math.floor(h) + 'px');
+  }
+  new ResizeObserver(fitTiles).observe(tilesBox);
   engine.addEventListener('change', update);
   engine.addEventListener('speaking', update);
   engine.addEventListener('error', ev => toast(ev.detail, {tone: 'error'}));
