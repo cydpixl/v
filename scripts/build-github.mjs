@@ -1,4 +1,10 @@
-import {spawnSync} from 'node:child_process';import fs from 'node:fs';import path from 'node:path';
-const result=spawnSync(process.execPath,['node_modules/vite/bin/vite.js','build','--mode','github','--base=/v/','--outDir=dist-gh'],{stdio:'inherit'});if(result.status)process.exit(result.status);
-const root=fs.realpathSync('.'),target=path.resolve(root,'docs');if(target!==path.join(root,'docs'))throw Error('Unexpected publish target');// Retain fingerprinted assets so already-open tabs can still load their chunks.
-fs.mkdirSync(target,{recursive:true});for(const entry of fs.readdirSync(target)){if(entry==='assets'||entry==='aq'||entry==='daily-thoughts')continue;fs.rmSync(path.join(target,entry),{recursive:true,force:true});}fs.cpSync(path.resolve(root,'dist-gh'),target,{recursive:true});fs.writeFileSync(path.join(target,'.nojekyll'),'');console.log('GitHub Pages files prepared in docs/.');
+// Keep GitHub Pages' old entry point canonical while retaining all other published files.
+import fs from 'node:fs';
+import path from 'node:path';
+const root=fs.realpathSync('.');
+const target=path.resolve(root,'docs');
+if(target!==path.join(root,'docs'))throw Error('Unexpected publish target');
+fs.mkdirSync(target,{recursive:true});
+for(const name of ['index.html','sw.js'])fs.copyFileSync(path.join(root,'legacy-redirect',name),path.join(target,name));
+fs.writeFileSync(path.join(target,'.nojekyll'),'');
+console.log('Legacy /v/ now redirects to the canonical /vela-next/ release.');

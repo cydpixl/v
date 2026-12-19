@@ -1,4 +1,4 @@
-name: Build and publish Vela frontend
+name: Maintain legacy Vela route
 on:
   push:
     branches: [main]
@@ -10,6 +10,7 @@ on:
       - 'package-lock.json'
       - 'vite.config.js'
       - 'scripts/build-github.mjs'
+      - 'legacy-redirect/**'
       - 'scripts/pwa-shell.mjs'
       - 'scripts/test-api-transport.mjs'
       - 'worker/**'
@@ -33,7 +34,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - name: Build and publish from newest main
+      - name: Publish canonical redirect from newest main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -46,7 +47,7 @@ jobs:
               echo "Production assets are current."
               exit 0
             fi
-            git commit -m "build(pages): publish latest Vela frontend [skip ci]"
+            git commit -m "build(pages): maintain canonical Vela redirect [skip ci]"
             if git push origin HEAD:main; then
               exit 0
             fi
