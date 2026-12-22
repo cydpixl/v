@@ -14,7 +14,7 @@ export const pwa = {
 
 export function registerPWA({toast}) {
   if (!('serviceWorker' in navigator)) return;
-  if (import.meta.env.DEV) {navigator.serviceWorker.getRegistrations().then(list => list.forEach(r => r.unregister())).catch(() => {}); return;}
+  if (import.meta.env.DEV) return;
   let lastCheck = 0;
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {

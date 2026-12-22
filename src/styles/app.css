@@ -24,7 +24,7 @@
   --scrim: rgba(12, 14, 20, .42);
   --stage: #0d0f14;
 }
-:root[data-theme='dark'] {
+:root:not([data-theme='light']) {
   color-scheme: dark;
   --bg: #0e0f13; --bg-2: #15171c; --surface: #16181d; --surface-2: #1b1e24; --raised: #1f2229;
   --line: #262a32; --line-2: #323743; --text: #eef0f4; --text-2: #b4b9c6; --text-3: #7d8495;

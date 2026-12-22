@@ -1,4 +1,5 @@
-import {openCameraStream} from './camera-devices.mjs';
+import {openCameraStream,requestMic} from './camera-devices.mjs';
+import {connectMoments} from './studio/moments.js';
 import {SpeechGate} from './speech-gate.js';
 import {socketURL} from './config.js';
 import {mediaError} from './util.js';
@@ -9,10 +10,10 @@ export class CallEngine extends EventTarget{
  change(){this.dispatchEvent(new Event('change'));}
  async join(info,members){
   if(this.info?.id===info.id&&!this.closed)return;
-  if(!this.closed)await this.leave();const generation=this.generation=(this.generation||0)+1,current=()=>!this.closed&&this.generation===generation;this.closed=false;this.cameraWanted=false;this.cameraRecoveryAttempts=0;this.device=crypto.randomUUID();this.info={...info};this.members=members;this.status='Connecting';this.started=Date.now();this.bindLifecycle();this.change();
+  if(!this.closed)await this.leave();const generation=this.generation=(this.generation||0)+1,current=()=>!this.closed&&this.generation===generation;this.closed=false;this.cameraWanted=false;this.cameraRecoveryAttempts=0;this.device=crypto.randomUUID();this.info={...info};if(this.settings.joinMuted)this.muted=true;this.members=members;this.status='Connecting';this.started=Date.now();this.bindLifecycle();this.change();
   try{
-   const reserved=await this.request('/calls/'+info.id+'/join',{method:'POST',body:{device:this.device}});if(!current())return;this.info={...reserved.call};
-   const config=this.iceConfiguration?.expiresAt>Date.now()+60000?this.iceConfiguration:await this.request('/ice');if(!current())return;this.iceConfiguration=config;this.ice=config.iceServers;this.relayAvailable=config.relay;const raw=await navigator.mediaDevices.getUserMedia({audio:this.audioConstraints(),video:false});if(!current()){raw.getTracks().forEach(t=>t.stop());return}const mic=await this.processMic(raw,generation);if(!current()||!mic)return;this.mic=mic;this.mic.getAudioTracks().forEach(t=>t.enabled=!this.muted);
+   const reserved=await this.request('/calls/'+info.id+'/join',{method:'POST',body:{device:this.device}});if(!current())return;this.info={...info,...reserved.call,conversation:reserved.call?.conversation||info.conversation};
+   const config=this.iceConfiguration?.expiresAt>Date.now()+60000?this.iceConfiguration:await this.request('/ice');if(!current())return;this.iceConfiguration=config;this.ice=config.iceServers;this.relayAvailable=config.relay;const raw=await requestMic(navigator.mediaDevices,this.audioConstraints());if(!current()){raw.getTracks().forEach(t=>t.stop());return}const mic=await this.processMic(raw,generation);if(!current()||!mic)return;this.mic=mic;this.mic.getAudioTracks().forEach(t=>t.enabled=!this.muted);
    if(info.kind==='video')try{await this.enableCamera(true)}catch(error){this.error(mediaError(error));}
    if(!current())return;await this.connect(this.device);if(!current())return;this.statsTimer=setInterval(()=>this.collectStats(),2500);this.wake();this.change();
   }catch(error){if(!current())return;this.error(mediaError(error));await this.leave();throw error;}
@@ -41,7 +42,16 @@ export class CallEngine extends EventTarget{
   try{return await Promise.race([this.api(path,{...options,signal:controller.signal}),interrupted]);}
   finally{clearTimeout(timer);lifecycle?.removeEventListener('abort',abort);}
  }
+ // Only one signaling connection may be in flight for a call session.
  async connect(device){
+  if(this.closed||this.socket?.readyState===1)return;
+  this.signalingStarted=true;const generation=this.generation;
+  if(this.connectFlight?.generation===generation)return this.connectFlight.promise;
+  const flight=this.connectFlight={generation};
+  try{return await (flight.promise=this.connectOnce(device));}
+  finally{if(this.connectFlight===flight)this.connectFlight=null;}
+ }
+ async connectOnce(device){
   if(this.closed)return;const id=this.info.id,generation=this.generation;this.device=device||this.device||crypto.randomUUID();const session=this.device;await this.request('/calls/'+id+'/join',{method:'POST',body:{device:session,ready:true}});if(this.closed||this.generation!==generation)return;const {ticket}=await this.request('/ticket',{method:'POST',body:{scope:'call:'+id}});if(this.closed||this.generation!==generation)return;
   const url=socketURL('/calls/'+id+'/live',ticket)+'&device='+encodeURIComponent(session),socket=new WebSocket(url);this.socket=socket;
   const current=()=>!this.closed&&this.generation===generation&&this.socket===socket;let signals=Promise.resolve();
@@ -53,12 +63,12 @@ export class CallEngine extends EventTarget{
    socket.onclose=event=>{clearTimeout(timeout);if(!opened)reject(Error('The call connection closed. Please rejoin.'));if(!current())return;clearInterval(this.pingTimer);if(event.code===4003){this.leave({transferred:true});this.error('Access to this call was removed.');return;}if(event.code===4001){this.leave({transferred:true});this.error('Call transferred to another device.');return;}this.status='Reconnecting';this.change();this.reconnect(generation);};
   });
  }
- reconnect(generation,immediate=false){if(this.closed||this.reconnecting)return;clearTimeout(this.reconnectTimer);const delay=immediate?0:Math.min(15000,700*2**Math.min(this.retries||0,5));this.retries=(this.retries||0)+1;this.reconnectTimer=setTimeout(async()=>{if(this.closed||this.generation!==generation)return;this.reconnecting=true;try{await this.connect(this.device);}catch(error){if(this.closed||this.generation!==generation)return;if(error.status===410||error.status===401){this.error(error.message);await this.leave();}else{this.reconnecting=false;this.reconnect(generation);}}finally{this.reconnecting=false;}},delay);}
+ reconnect(generation,immediate=false){if(!this.signalingStarted||this.generation!==generation||this.closed||this.reconnecting||this.socket?.readyState===1)return;clearTimeout(this.reconnectTimer);const delay=immediate?0:Math.min(15000,700*2**Math.min(this.retries||0,5));this.retries=(this.retries||0)+1;this.reconnectTimer=setTimeout(async()=>{if(this.closed||this.generation!==generation)return;this.reconnecting=true;try{await this.connect(this.device);}catch(error){if(this.closed||this.generation!==generation)return;if(error.status===410||error.status===401){this.error(error.message);await this.leave();}else{this.reconnecting=false;this.reconnect(generation);}}finally{if(this.generation===generation)this.reconnecting=false;}},delay);}
  send(data){if(this.socket?.readyState===1){try{this.socket.send(JSON.stringify(data));return true}catch{return false}}return false;}
  publish(){this.send({type:'state',state:{mic:!this.muted,camera:!!this.camera,screen:!!this.screen,deaf:this.deafened}});}
  async receive(msg){
   if(this.closed)return;
-  if(msg.type==='peers'||msg.type==='roster'){const peers=msg.peers.filter(p=>p.uid!==this.user.uid);for(const uid of [...this.remote.keys()])if(!peers.some(p=>p.uid===uid))this.removePeer(uid);for(const p of peers){const reset=msg.type==='peers'&&msg.resumed===false&&this.links.has(p.uid);await this.upsertPeer(p);if(reset)await this.rebuildPeer(p.uid,false);}if(msg.status&&this.info&&!(this.info.status==='active'&&msg.status==='ringing'))this.info.status=msg.status;if(peers.length&&this.info)this.info.status='active';if(msg.type==='peers')this.publish();this.change();return;}
+  if(msg.type==='peers'||msg.type==='roster'){const peers=msg.peers.filter(p=>p.uid!==this.user.uid);for(const uid of [...this.remote.keys()])if(!peers.some(p=>p.uid===uid))this.removePeer(uid);for(const p of peers){const reset=msg.type==='peers'&&msg.resumed===false&&this.links.get(p.uid);await this.upsertPeer(p);if(reset&&reset===this.links.get(p.uid))await this.rebuildPeer(p.uid,false);}if(msg.status&&this.info&&!(this.info.status==='active'&&msg.status==='ringing'))this.info.status=msg.status;if(peers.length&&this.info)this.info.status='active';if(msg.type==='peers')this.publish();this.change();return;}
   if(msg.type==='peer-joined'){if(msg.uid===this.user.uid)return;await this.upsertPeer(msg);if(this.info)this.info.status='active';this.publish();this.change();return;}
   if(msg.type==='peer-left'){const p=this.remote.get(msg.uid);if(msg.device&&p?.device&&msg.device!==p.device)return;this.removePeer(msg.uid);if(this.info)this.info.status='active';this.status=[...this.links.values()].some(l=>l.pc.connectionState==='connected')?'Connected':this.links.size?'Connecting':'Waiting for others';this.change();return;}
   if(msg.type==='state'){const p=this.remote.get(msg.uid);if(p&&(!msg.device||!p.device||msg.device===p.device))p.state=msg.state;this.change();return;}
@@ -108,7 +118,7 @@ export class CallEngine extends EventTarget{
    catch(error){
     if(!selection||!current())throw error;
     // Some devices cannot open two physical cameras at the same time.
-    if(oldTrack?.readyState==='live'&&['NotReadableError','AbortError'].includes(error.name)){
+    if(oldTrack?.readyState==='live'&&(['NotReadableError','AbortError','TrackStartError'].includes(error.name)||/timeout starting video source/i.test(error.message||''))){
      old.getTracks().forEach(t=>t.stop());
      try{stream=await open(target);}catch(retry){switchError=retry;}
     }else switchError=error;
@@ -148,7 +158,7 @@ export class CallEngine extends EventTarget{
  }
  async processMic(raw,generation=this.generation){this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=raw;const context=this.audioContext??=new AudioContext({latencyHint:'interactive'});await context.resume();if(this.closed||this.generation!==generation||this.audioContext!==context){raw.getTracks().forEach(t=>t.stop());return null;}this.micSource?.disconnect();this.inputGain?.disconnect();this.micSource=context.createMediaStreamSource(raw);this.inputGain=context.createGain();const destination=context.createMediaStreamDestination();this.micSource.connect(this.inputGain);this.inputGain.connect(destination);this.setInputVolume(this.settings.inputVolume??100);this.monitorSpeech(this.user.uid,destination.stream);return destination.stream;}
  setInputVolume(value){if(this.inputGain)this.inputGain.gain.setTargetAtTime(Math.max(0,Math.min(2,value/100)),this.audioContext.currentTime,.015);}
- async switchInput(){const generation=this.generation,raw=await navigator.mediaDevices.getUserMedia({audio:this.audioConstraints(),video:false});if(this.closed||this.generation!==generation){raw.getTracks().forEach(t=>t.stop());return;}const stream=await this.processMic(raw,generation);if(!stream)return;stream.getAudioTracks()[0].enabled=!this.muted;const old=this.mic;this.mic=stream;await Promise.all([...this.links.values()].map(l=>l.replace('mic',stream.getAudioTracks()[0])));old?.getTracks().forEach(t=>t.stop());this.change();}
+ async switchInput(){const generation=this.generation,raw=await requestMic(navigator.mediaDevices,this.audioConstraints());if(this.closed||this.generation!==generation){raw.getTracks().forEach(t=>t.stop());return;}const stream=await this.processMic(raw,generation);if(!stream)return;stream.getAudioTracks()[0].enabled=!this.muted;const old=this.mic;this.mic=stream;await Promise.all([...this.links.values()].map(l=>l.replace('mic',stream.getAudioTracks()[0])));old?.getTracks().forEach(t=>t.stop());this.change();}
  toggleMute(){this.muted=!this.muted;if(this.muted)this.speaking.set(this.user.uid,false);this.mic?.getAudioTracks().forEach(t=>t.enabled=!this.muted);this.publish();this.change();}
  setPushToTalk(active){if(!this.settings.pushToTalk||!this.info)return;const muted=!active;if(this.muted===muted)return;this.muted=muted;if(muted)this.speaking.set(this.user.uid,false);this.mic?.getAudioTracks().forEach(track=>track.enabled=active);this.publish();this.change();}
  playSound(sound){if(!['message1','camera_on','stream_started','user_join'].includes(sound))return false;return this.send({type:'sound',sound});}
@@ -184,13 +194,14 @@ export class CallEngine extends EventTarget{
   }finally{this.collecting=false;}
  }
  async leave({transferred=false,keepalive=false}={}){
-  if(this.closed)return;const id=this.info?.id,device=this.device;this.closed=true;this.cameraWanted=false;this.cameraSelecting=null;this.lifecycle?.abort();this.reconnecting=false;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);this.generation=(this.generation||0)+1;this.cameraRequest=(this.cameraRequest||0)+1;for(const d of this.speechDetectors.values())d.stop();this.speechDetectors.clear();this.speaking.clear();clearInterval(this.statsTimer);clearInterval(this.pingTimer);clearTimeout(this.reconnectTimer);const socket=this.socket;this.socket=null;this.cancelConnect?.();this.cancelConnect=null;if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;socket.close(1000,'Left call');}for(const link of this.links.values())link.close();this.links.clear();this.retiredPeerEpochs.clear();for(const stream of [this.mic,this.camera,this.screen])stream?.getTracks().forEach(t=>t.stop());this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=null;this.audioContext?.close().catch(()=>{});this.audioContext=null;this.mic=this.camera=this.screen=null;this.remote.clear();this.wakeLock?.release().catch(()=>{});this.info=null;this.status='';this.change();if(id&&!transferred)await this.api('/calls/'+id+'/leave',{method:'POST',keepalive,body:{device}}).catch(()=>{});
+  if(this.closed)return;const id=this.info?.id,device=this.device;this.closed=true;this.cameraWanted=false;this.cameraSelecting=null;this.lifecycle?.abort();this.reconnecting=false;clearTimeout(this.cameraRecoveryTimer);this.cameraRecoveryTimer=null;clearTimeout(this.cameraMutedTimer);this.generation=(this.generation||0)+1;this.cameraRequest=(this.cameraRequest||0)+1;for(const d of this.speechDetectors.values())d.stop();this.speechDetectors.clear();this.speaking.clear();clearInterval(this.statsTimer);clearInterval(this.pingTimer);clearTimeout(this.reconnectTimer);this.signalingStarted=false;this.connectFlight=null;this.retries=0;const socket=this.socket;this.socket=null;this.cancelConnect?.();this.cancelConnect=null;if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;socket.close(1000,'Left call');}for(const link of this.links.values())link.close();this.links.clear();this.retiredPeerEpochs.clear();for(const stream of [this.mic,this.camera,this.screen])stream?.getTracks().forEach(t=>t.stop());this.rawMic?.getTracks().forEach(t=>t.stop());this.rawMic=null;this.audioContext?.close().catch(()=>{});this.audioContext=null;this.mic=this.camera=this.screen=null;this.remote.clear();this.wakeLock?.release().catch(()=>{});this.info=null;this.status='';this.change();if(id&&!transferred)await this.api('/calls/'+id+'/leave',{method:'POST',keepalive,body:{device}}).catch(()=>{});
  }
 }
 class Peer{
  constructor(engine,uid){
   this.engine=engine;this.uid=uid;this.device=engine.remote.get(uid)?.device;this.polite=engine.user.uid>uid;this.epoch=this.polite?null:crypto.randomUUID();this.makingOffer=false;this.ignoreOffer=false;this.pending=[];this.restarts=0;this.pc=new RTCPeerConnection({iceServers:engine.ice,bundlePolicy:'max-bundle'});
   this.transceivers={};if(engine.user.uid<uid)for(const [key,kind,track]of [['mic','audio',engine.mic?.getAudioTracks()[0]],['camera','video',engine.camera?.getVideoTracks()[0]],['screen','video',engine.screen?.getVideoTracks()[0]],['screenAudio','audio',engine.screen?.getAudioTracks()[0]]])this.transceivers[key]=this.pc.addTransceiver(track||kind,{direction:'sendrecv'});
+  connectMoments(this);
   this.pc.onicecandidate=e=>{if(e.candidate)this.signal({type:'candidate',candidate:e.candidate.toJSON()})};
    this.pc.oniceconnectionstatechange=()=>{if(this.pc.iceConnectionState==='failed')this.recover();};
   this.pc.ontrack=e=>{let peer=engine.remote.get(uid);if(!peer){peer={uid,state:{},streams:{}};engine.remote.set(uid,peer);}const key=Object.keys(this.transceivers).find(key=>this.transceivers[key]===e.transceiver)||this.mediaKey(e.transceiver);if(key){peer.streams[key]=new MediaStream([e.track]);if(key==='mic')engine.monitorSpeech(uid,peer.streams[key]);e.track.onunmute=()=>engine.change();e.track.onmute=()=>engine.change();}engine.change();};

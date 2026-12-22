@@ -1,1 +1,37 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vela</title><script>location.replace("https://cydpixl.github.io/vela-next/"+location.search+location.hash)</script></head><body><a href="https://cydpixl.github.io/vela-next/">Open Vela</a></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <script>
+    // GitHub Pages also serves this DNS spelling, but Vela's API uses the canonical origin.
+    if (location.hostname === 'cydpixl.github.io.') {
+      const canonical = new URL(location.href);
+      canonical.hostname = 'cydpixl.github.io';
+      location.replace(canonical.href);
+    }
+    try {
+      const t = Object.keys(localStorage).filter(k => k.startsWith('vela.next.prefs.')).map(k => JSON.parse(localStorage.getItem(k))?.theme)[0] || 'night';
+      document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t;
+    } catch {}
+  </script>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0f13" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Vela — private messages, voice and video calls with friends.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Vela">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <title>Vela</title>
+  <meta name="referrer" content="no-referrer">
+</head>
+<body>
+  <div id="app"></div>
+  <div id="layers"></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>

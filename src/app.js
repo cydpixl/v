@@ -1,5 +1,7 @@
 import '@fontsource-variable/inter';
 import './styles/app.css';
+import './styles/studio.css';
+import {syncAvatarMotion} from './studio/profile.js';
 import {auth, persistAuthSession, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut} from './auth.js';
 import {apiURL, assetURL, socketURL, API_ORIGIN, API_DIRECT_ORIGIN} from './config.js';
 import {requestApiWithRecovery} from './api-transport.mjs';
@@ -21,7 +23,7 @@ const BOT = 'vela-system-bot-v1';
 const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🔥', '🎉'];
 const root = $('#app');
 const S = {user: null, friends: [], conversations: [], blocks: [], blockedBy: [], active: null, view: 'chats', friendTab: 'online', messages: [], more: false, detached: false, reply: null, editing: null, uploads: [], uploading: [], outbox: [], prefs: {}, options: {}, convOptions: {}, incoming: null, live: false, panel: null, highlight: null, listFilter: ''};
-const defaults = {theme: 'dark', accent: '#5b6cff', textSize: 15, compact: false, reduced: false, bubbles: true, sounds: true, notify: true, previews: true, muted: false, volume: 100, userVolumes: {}, noise: true, echo: true, gain: true, mirror: true, input: '', output: '', camera: '', hideNoVideo: false, joinMuted: false};
+const defaults = {theme: 'night', accent: '#6972fb', textSize: 15, compact: false, reduced: false, bubbles: true, sounds: true, notify: true, previews: true, muted: false, volume: 100, userVolumes: {}, noise: true, echo: true, gain: true, mirror: true, input: '', output: '', camera: '', hideNoVideo: false, joinMuted: false};
 let engine, callUI, watch, queue, live, liveRetry, liveGen = 0, liveFails = 0, refreshTimer, refreshing = null, dirty = false, authMode = 'login';
 const cache = new Map();
 const typingPeople = new Map();
@@ -79,7 +81,7 @@ function notify({title: t, body, tag, cid}) {
   if (document.visibilityState === 'visible' && document.hasFocus() && (!cid || cid === S.active)) return;
   try {const n = new Notification(t, {body: S.prefs.previews === false ? 'New message' : body, tag, icon: assetURL('icons/icon-192.png')}); n.onclick = () => {focus(); if (cid) openChat(cid); n.close();};} catch {}
 }
-function draftKey(cid) {return 'vela.draft.' + S.user.uid + '.' + cid;}
+function draftKey(cid) {return 'vela.next.draft.' + S.user.uid + '.' + cid;}
 function readJSON(key, fallback) {try {const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback;} catch {return fallback;}}
 
 // ---------------------------------------------------------------- prefs
@@ -88,17 +90,23 @@ function applyPrefs() {
   const p = S.prefs, html = document.documentElement;
   const theme = p.theme === 'system' ? (systemDark.matches ? 'dark' : 'light') : p.theme;
   html.dataset.theme = theme;
+  html.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   html.dataset.density = p.compact ? 'compact' : 'comfy';
   html.dataset.motion = p.reduced ? 'reduced' : 'full';
   html.dataset.align = p.bubbles === false ? 'left' : 'bubbles';
   html.style.setProperty('--accent', p.accent || defaults.accent);
   html.style.setProperty('--msg-size', (p.textSize || 15) + 'px');
-  $$('meta[name=theme-color]').forEach(m => m.setAttribute('content', theme === 'dark' ? '#0e0f13' : '#f6f7f9'));
+  const accent = p.accent || defaults.accent;
+  const rgb = (accent.match(/[0-9a-f]{2}/ig)||[]).map(h => parseInt(h,16)/255).map(x => x <= .04045 ? x/12.92 : ((x+.055)/1.055)**2.4);
+  html.style.setProperty('--accent-ink', rgb[0]*.2126 + rgb[1]*.7152 + rgb[2]*.0722 > .32 ? '#10121e' : '#fff');
+  syncAvatarMotion();
+  const color = getComputedStyle(html).getPropertyValue('--bg').trim();
+  $$('meta[name=theme-color]').forEach(m => m.setAttribute('content', color));
 }
 systemDark.addEventListener('change', () => S.prefs.theme === 'system' && applyPrefs());
-function loadPrefs() {S.prefs = {...defaults, ...readJSON('vela.prefs.' + S.user.uid, {})}; applyPrefs();}
+function loadPrefs() {S.prefs = {...defaults, ...readJSON('vela.next.prefs.' + S.user.uid, {})}; applyPrefs();}
 function savePrefs() {
-  localStorage.setItem('vela.prefs.' + S.user.uid, JSON.stringify(S.prefs));
+  localStorage.setItem('vela.next.prefs.' + S.user.uid, JSON.stringify(S.prefs));
   applyPrefs();
   if (engine) engine.settings = S.prefs;
   callUI?.update();
@@ -158,10 +166,10 @@ async function startup(fbUser, profile) {
       try {S.user = (await api('/me', {method: 'PUT', body: profile})).user;} catch (error) {return profileSetup(fbUser, profile, error.message);}
     }
     loadPrefs();
-    S.outbox = readJSON('vela.outbox.' + S.user.uid, []);
+    S.outbox = readJSON('vela.next.outbox.' + S.user.uid, []);
     engine = new CallEngine({api, user: S.user, settings: S.prefs});
     watch = createWatchTogether({api, engine, S, user, host: () => callUI.stageTileHost()});
-    callUI = createCallUI({engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch, notify, profile: showProfile, openSettings: page => settings(page), onChange: () => {renderSideCall(); placeStage(false);}, onClock: status => {const s = $('#side-call small'), c = conversation(engine.info?.conversation); if (s) s.textContent = title(c) + ' · ' + status;}});
+    callUI = createCallUI({attachCapture:attachToChat,engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch, notify, profile: showProfile, openSettings: page => settings(page), onChange: () => {renderSideCall(); placeStage(false);}, onClock: status => {const s = $('#side-call small'), c = conversation(engine.info?.conversation); if (s) s.textContent = title(c) + ' · ' + status;}});
     queue = createUploadQueue({api, self: () => S.user, modal, toast, onReady: async (job, {explicit} = {}) => {if (explicit && job.conversation !== S.active) await openChat(job.conversation); if (job.conversation !== S.active || !job.upload) return toast(job.name + ' is ready in Uploads.'); if (!S.uploads.some(u => u.id === job.upload.id)) S.uploads.push(job.upload); renderTray();}});
     shell();
     document.body.append(callUI.float, callUI.ring);
@@ -173,7 +181,7 @@ async function startup(fbUser, profile) {
     else if (params.get('c') && conversation(params.get('c'))) openChat(params.get('c'));
     else if (params.get('view') === 'friends') {S.view = 'friends'; renderSidebar(); renderFriends();}
     else if (params.get('new')) {renderMain(); newConversation();}
-    else if (!mobile()) {const last = localStorage.getItem('vela.last.' + S.user.uid); if (last && conversation(last)) openChat(last); else renderMain();}
+    else if (!mobile()) {const last = localStorage.getItem('vela.next.last.' + S.user.uid); if (last && conversation(last)) openChat(last); else renderMain();}
     else renderMain();
     connectLive();
     clearInterval(refreshTimer);
@@ -223,7 +231,7 @@ async function refresh() {
 function shell() {
   root.innerHTML = `<div class="app">
     <aside class="sidebar" aria-label="Conversations">
-      <div class="side-head"><div class="brand"><img src="${assetURL('vela-mark.svg')}" alt=""><strong>Vela</strong></div><div class="side-actions">${iconButton('addUser', 'Add friend', 'data-a="add-friend"')}${iconButton('compose', 'New message', 'data-a="compose"')}</div></div>
+      <div class="side-head"><div class="brand"><img src="${assetURL('vela-mark.svg')}" alt=""><strong>Vela</strong></div><div class="side-actions">${iconButton('games', 'Games', 'data-a="games"')}${iconButton('addUser', 'Add friend', 'data-a="add-friend"')}${iconButton('compose', 'New message', 'data-a="compose"')}</div></div>
       <button class="search-trigger" data-a="search">${icon('search', 16)}<span>Search</span><kbd>Ctrl K</kbd></button>
       <nav class="side-tabs" role="tablist"><button role="tab" data-tab="chats">${icon('chats', 16)}Chats<b class="badge" data-badge="chats" hidden></b></button><button role="tab" data-tab="friends">${icon('users', 16)}Friends<b class="badge" data-badge="friends" hidden></b></button></nav>
       <div class="conv-list" id="conv-list" role="list"></div>
@@ -256,7 +264,7 @@ function onClick(ev) {
   }
   const a = el.dataset.a, id = el.dataset.id;
   const handlers = {
-    'compose': newConversation, 'add-friend': () => {S.view = 'friends'; S.active = null; S.friendTab = 'add'; renderSidebar(); renderFriends();},
+    'games': () => act(openGames), 'draw': () => act(openDrawing), 'compose': newConversation, 'add-friend': () => {S.view = 'friends'; S.active = null; S.friendTab = 'add'; renderSidebar(); renderFriends();},
     'search': globalSearch, 'settings': () => settings(), 'status': () => statusMenu(el), 'me': () => meMenu(el),
     'back': () => {S.active = null; document.body.classList.remove('chat-open'); renderMain(); renderSidebar();},
     'call': () => act(() => callUI.start(S.active, 'voice')), 'video': () => act(() => callUI.start(S.active, 'video')),
@@ -267,8 +275,8 @@ function onClick(ev) {
     'reply': () => startReply(id), 'edit': () => startEdit(id), 'react-menu': () => reactMenu(el, id), 'msg-menu': () => messageMenu(el, id),
     'retry': () => {const m = S.outbox.find(x => x.id === id); if (m) {m.failed = false; m.retryAt = 0; outbox.flush(); renderMessages();}},
     'discard': () => {S.outbox = S.outbox.filter(x => x.id !== id); persistOutbox(); renderMessages();},
-    'cancel-reply': () => {S.reply = null; renderReply();}, 'attach': () => attachMenu(el), 'chat-camera': openComposerCamera, 'emoji': () => openPicker(el, {tab: 'emoji', api, onEmoji: insertText, onGif: sendGif}),
-    'gif': () => openPicker(el, {tab: 'gif', api, onEmoji: insertText, onGif: sendGif}), 'remove-upload': () => {S.uploads = S.uploads.filter(u => u.id !== id); renderTray();},
+    'cancel-reply': () => {S.reply = null; renderReply();}, 'attach': () => attachMenu(el), 'chat-camera': openComposerCamera, 'emoji': () => openPicker(el, {tab: 'emoji', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid}),
+    'gif': () => openPicker(el, {tab: 'gif', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid}), 'remove-upload': () => {S.uploads = S.uploads.filter(u => u.id !== id); renderTray();},
     'friend-tab': () => {S.friendTab = el.dataset.tab; renderFriends();}, 'message-user': () => act(() => chatWith(id)), 'call-user': () => act(async () => {await chatWith(id); await callUI.start(S.active, 'voice');}),
     'friend-menu': () => friendMenu(el, id), 'accept': () => friendAction(id, 'accept'), 'decline': () => friendAction(id, 'decline'), 'cancel': () => friendAction(id, 'cancel'),
     'unblock': () => act(async () => {await api('/blocks', {method: 'POST', body: {target: id, blocked: false}}); await refresh(); renderFriends();}),
@@ -380,7 +388,7 @@ async function openChat(cid) {
     const cached = cache.get(cid);
     S.messages = cached?.messages || [];
     S.more = !!cached?.more;
-    localStorage.setItem('vela.last.' + S.user.uid, cid);
+    localStorage.setItem('vela.next.last.' + S.user.uid, cid);
     const url = new URL(location.href); url.searchParams.delete('message'); url.searchParams.set('c', cid); history.replaceState(null, '', url);
     renderMain();
     if (cached) renderMessages({toBottom: true});
@@ -583,7 +591,7 @@ function openMedia(el) {
 
 // ---------------------------------------------------------------- composer
 function composerHTML() {
-  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray"></div><div class="composer-row">${iconButton('plus', 'Attach files', 'data-a="attach" class="icon-btn attach-btn"')}${iconButton('camera', 'Open camera', 'data-a="chat-camera" class="icon-btn camera-btn"', 20)}<div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message"></textarea><div class="input-tools"><button type="button" class="icon-btn" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 20)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
+  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray"></div><div class="composer-row">${iconButton('plus', 'Attach files', 'data-a="attach" class="icon-btn attach-btn"')}${iconButton('camera', 'Open camera', 'data-a="chat-camera" class="icon-btn camera-btn"', 20)}<div class="v-create">${iconButton('brush','Draw','data-a="draw"',19)}${iconButton('games','Play a game','data-a="games"',20)}</div><div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message"></textarea><div class="input-tools"><button type="button" class="icon-btn" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 20)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
 }
 function bindComposer() {
   const input = $('#composer'), form = $('#composer-form');
@@ -623,8 +631,26 @@ async function openComposerCamera() {
     void uploadFiles([file]);
   }});
 }
+function attachToChat(cid,file) {
+  if (S.active !== cid || !active() || active().communicationBlocked) {
+    toast('Return to the original conversation to attach this.');return false;
+  }
+  if (S.uploads.length + S.uploading.length >= 10) {toast('Send your current attachments first.');return false;}
+  void uploadFiles([file]);return true;
+}
+async function openDrawing(){
+  const cid=S.active;
+  if(!active() || active().communicationBlocked)return;
+  const {openPaper}=await import('./studio/paper.js');
+  if(S.active===cid&&active()&&!active().communicationBlocked)openPaper(file=>attachToChat(cid,file));
+}
+function gameContext(){return {api,S,user,friendId:active()?.kind==='direct'?other(active()).uid:''};}
+async function openGames(){
+  const {openArcade}=await import('./studio/arcade.js');
+  if(S.user)openArcade(gameContext());
+}
 function attachMenu(anchor) {
-  menu(anchor, [{label: 'Upload a file', icon: 'attach', hint: 'Up to 10 files', run: () => $('#file-input').click()}, {label: 'Camera', icon: 'camera', run: openComposerCamera}, {label: 'Photo or video', icon: 'image', run: () => {const f = $('#file-input'); f.accept = 'image/*,video/*'; f.click(); setTimeout(() => f.accept = '', 1000);}}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="gif"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif})}, 'sep', {label: 'Upload manager', icon: 'download', run: () => queue.open()}]);
+  menu(anchor, [{label:'Draw',icon:'brush',run:()=>act(openDrawing)}, {label:'Play a game',icon:'games',run:()=>act(openGames)}, 'sep', {label: 'Upload a file', icon: 'attach', hint: 'Up to 10 files', run: () => $('#file-input').click()}, {label: 'Camera', icon: 'camera', run: openComposerCamera}, {label: 'Photo or video', icon: 'image', run: () => {const f = $('#file-input'); f.accept = 'image/*,video/*'; f.click(); setTimeout(() => f.accept = '', 1000);}}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="gif"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid})}, 'sep', {label: 'Upload manager', icon: 'download', run: () => queue.open()}]);
 }
 function renderReply() {
   const bar = $('#reply-bar');
@@ -685,7 +711,7 @@ function bindDrop() {
 }
 
 // ---------------------------------------------------------------- sending
-function persistOutbox() {localStorage.setItem('vela.outbox.' + S.user.uid, JSON.stringify(S.outbox.map(({attachment, ...m}) => ({...m, attachment: attachment && JSON.parse(JSON.stringify(attachment, (k, v) => k === 'url' && String(v).startsWith('blob:') ? undefined : v))}))));}
+function persistOutbox() {localStorage.setItem('vela.next.outbox.' + S.user.uid, JSON.stringify(S.outbox.map(({attachment, ...m}) => ({...m, attachment: attachment && JSON.parse(JSON.stringify(attachment, (k, v) => k === 'url' && String(v).startsWith('blob:') ? undefined : v))}))));}
 async function send() {
   const input = $('#composer');
   if (!input || !S.active) return;
@@ -798,6 +824,7 @@ function retryLive(gen, reopen) {
 setInterval(() => {if (live?.readyState === 1) live.send('ping');}, 30000);
 async function onLive(d) {
   watch?.onLive(d);
+  if (['arcade-invite','arcade-invite-updated'].includes(d.type)) { const {gameNotice}=await import('./studio/arcade.js'); if(S.user)gameNotice(d, gameContext()); return; }
   if (d.type === 'typing' && d.uid !== S.user.uid) return setTyping(d.conversation, d.uid, d.typing);
   if (d.type === 'call-presence') return refresh();
   if (d.type === 'message' || d.type === 'message-updated') {
@@ -1138,15 +1165,17 @@ async function showProfile(uid, anchor) {
   card.querySelectorAll('[data-pc]').forEach(b => b.onclick = () => {closeMenu(); const a = b.dataset.pc; if (a === 'edit') settings('profile'); else act(async () => {await chatWith(uid); if (a !== 'chat') await callUI.start(S.active, a === 'video' ? 'video' : 'voice');});});
   api('/profiles/' + encodeURIComponent(uid)).then(({profile}) => {
     if (!card.isConnected) return;
-    if (/^#[0-9a-f]{6}$/i.test(profile.banner || '')) card.querySelector('.pc-banner').style.background = profile.banner;
+    if (/^#[0-9a-f]{6}$/i.test(profile.banner || '')) card.querySelector('.pc-banner').style.setProperty('--profile-color',profile.banner);
     if (profile.pronouns) card.querySelector('.pc-pron').textContent = ' · ' + profile.pronouns;
     card.querySelector('.pc-bio').textContent = profile.bio || '';
+    const r=card.getBoundingClientRect();if(r.bottom>innerHeight-8)card.style.top=Math.max(8,innerHeight-r.height-8)+'px';
   }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- keys
 function bindGlobalKeys() {
   addEventListener('keydown', ev => {
+    if ($('dialog[open]')) return;
     const typing = ev.target.closest?.('input,textarea,[contenteditable]');
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {ev.preventDefault(); if (!$('.palette-modal')) globalSearch();}
     if (ev.altKey && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {

@@ -1,6 +1,7 @@
 import {icon} from './ui/icons.js';
 import {$, toast, menu, modal, iconButton, toggleFullscreen} from './ui/kit.js';
 import {escape as e, avatar, mediaError} from './util.js';
+import {createMoments} from './studio/moments.js';
 import {cameraChoices} from './camera-devices.mjs';
 
 const fmt = s => {s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');};
@@ -8,7 +9,7 @@ const fmt = s => {s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600)
 // Owns the call stage, tiles, controls, incoming ring, screen-share settings and fullscreen.
 export function createCallUI(ctx) {
   const {engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch} = ctx;
-  let layout = localStorage.getItem('vela.call.layout') || 'auto'; // auto | grid | spotlight
+  let layout = localStorage.getItem('vela.next.call.layout') || 'auto'; // auto | grid | spotlight
   let pinned = null, lastSpeaker = null, clock = null, ringing = null, outgoingSound = null, incomingTimer = null, expanded = false;
 
   const stage = document.createElement('section');
@@ -19,6 +20,7 @@ export function createCallUI(ctx) {
   stage.innerHTML = `<div class="call-top"><div class="call-title"><span class="live-dot"></span><strong></strong><small class="call-meta"></small></div><div class="call-top-actions">${iconButton('grid', 'Change layout', 'data-act="layout"', 18)}${iconButton('pip', 'Pop out (picture in picture)', 'data-act="pip"', 18)}${iconButton('expand', 'Expand call', 'data-act="expand"', 18)}${iconButton('fullscreen', 'Fullscreen', 'data-act="fullscreen"', 18)}</div></div><div class="call-body"><div class="call-spot"></div><div class="call-tiles"></div></div><div class="share-banner" hidden></div><div class="call-controls" role="toolbar" aria-label="Call controls"></div><div class="call-resize" title="Drag to resize" aria-hidden="true"></div><div id="remote-audios" hidden></div>`;
   const tilesBox = stage.querySelector('.call-tiles'), spot = stage.querySelector('.call-spot'), controls = stage.querySelector('.call-controls'), audios = stage.querySelector('#remote-audios');
 
+  const moments = createMoments(ctx,stage);
   const float = document.createElement('div');
   float.className = 'call-float';
   float.hidden = true;
@@ -27,9 +29,9 @@ export function createCallUI(ctx) {
   // Resizable stage height (inline mode)
   let resizing = null;
   stage.querySelector('.call-resize').addEventListener('pointerdown', ev => {resizing = {y: ev.clientY, h: stage.offsetHeight}; ev.target.setPointerCapture(ev.pointerId);});
-  stage.querySelector('.call-resize').addEventListener('pointermove', ev => {if (!resizing) return; const h = Math.max(220, Math.min(innerHeight - 220, resizing.h + ev.clientY - resizing.y)); stage.style.setProperty('--stage-h', h + 'px'); localStorage.setItem('vela.call.height', h);});
+  stage.querySelector('.call-resize').addEventListener('pointermove', ev => {if (!resizing) return; const h = Math.max(220, Math.min(innerHeight - 220, resizing.h + ev.clientY - resizing.y)); stage.style.setProperty('--stage-h', h + 'px'); localStorage.setItem('vela.next.call.height', h);});
   stage.querySelector('.call-resize').addEventListener('pointerup', () => resizing = null);
-  const savedH = +localStorage.getItem('vela.call.height'); if (savedH) stage.style.setProperty('--stage-h', savedH + 'px');
+  const savedH = +localStorage.getItem('vela.next.call.height'); if (savedH) stage.style.setProperty('--stage-h', savedH + 'px');
 
   // Draggable floating mini player
   let dragging = null;
@@ -55,14 +57,14 @@ export function createCallUI(ctx) {
     const existing = c?.call;
     if (existing && existing.status !== 'ended') return join(existing, kind === 'video');
     const result = await api('/conversations/' + encodeURIComponent(cid) + '/calls', {method: 'POST', body: {kind}});
-    sessionStorage.setItem('vela.dismiss.' + result.call.id, '1');
+    sessionStorage.setItem('vela.next.dismiss.' + result.call.id, '1');
     hideIncoming();
     await engine.join(result.call, result.members);
     sound('user_join');
     refresh();
   }
   async function join(info, video = false) {
-    sessionStorage.setItem('vela.dismiss.' + info.id, '1');
+    sessionStorage.setItem('vela.next.dismiss.' + info.id, '1');
     hideIncoming();
     if (S.active !== info.conversation) await openChat(info.conversation);
     const c = conversation(info.conversation);
@@ -88,7 +90,7 @@ export function createCallUI(ctx) {
   ring.className = 'incoming';
   ring.hidden = true;
   function showIncoming(info) {
-    if (!info || engine.info?.id === info.id || sessionStorage.getItem('vela.dismiss.' + info.id)) return;
+    if (!info || engine.info?.id === info.id || sessionStorage.getItem('vela.next.dismiss.' + info.id)) return;
     if (Date.now() > info.created + 45000 || info.participants?.some(p => p.uid === S.user.uid) || !info.participants?.some(p => p.uid === info.caller)) return;
     if (S.incoming?.id === info.id) return;
     S.incoming = info;
@@ -97,14 +99,14 @@ export function createCallUI(ctx) {
     ring.hidden = false;
     ring.querySelectorAll('[data-ring]').forEach(b => b.onclick = () => {
       const a = b.dataset.ring;
-      if (a === 'decline') {sessionStorage.setItem('vela.dismiss.' + info.id, '1'); hideIncoming();}
+      if (a === 'decline') {sessionStorage.setItem('vela.next.dismiss.' + info.id, '1'); hideIncoming();}
       else join(info, a === 'video').catch(err => toast(mediaError(err), {tone: 'error'}));
     });
     ringing?.pause();
     ringing = sound('call_ringing', true);
     ctx.notify?.({title: caller.name, body: 'Incoming ' + (info.kind === 'video' ? 'video' : 'voice') + ' call', tag: 'call-' + info.id});
     clearTimeout(incomingTimer);
-    incomingTimer = setTimeout(() => {if (S.incoming?.id === info.id) {sessionStorage.setItem('vela.dismiss.' + info.id, '1'); hideIncoming();}}, Math.max(1000, info.created + 45000 - Date.now()));
+    incomingTimer = setTimeout(() => {if (S.incoming?.id === info.id) {sessionStorage.setItem('vela.next.dismiss.' + info.id, '1'); hideIncoming();}}, Math.max(1000, info.created + 45000 - Date.now()));
   }
   function hideIncoming() {clearTimeout(incomingTimer); S.incoming = null; ringing?.pause(); ringing = null; ring.hidden = true; ring.innerHTML = '';}
   function syncIncoming() {
@@ -122,7 +124,7 @@ export function createCallUI(ctx) {
   }
   function shareDialog() {
     if (!call()) return toast('Join a call first.');
-    const prev = {surface: 'monitor', quality: '1080', fps: 30, mode: 'motion', audio: true, ...JSON.parse(localStorage.getItem('vela.share') || '{}')};
+    const prev = {surface: 'monitor', quality: '1080', fps: 30, mode: 'motion', audio: true, ...JSON.parse(localStorage.getItem('vela.next.share') || '{}')};
     const live = !!engine.screen;
     const d = modal(live ? 'Screen share settings' : 'Share your screen', `
       <div class="share-form">
@@ -143,7 +145,7 @@ export function createCallUI(ctx) {
     d.querySelector('[data-go]').onclick = async () => {
       const btn = d.querySelector('[data-go]');
       value.audio = d.querySelector('[name=audio]')?.checked ?? value.audio;
-      localStorage.setItem('vela.share', JSON.stringify(value));
+      localStorage.setItem('vela.next.share', JSON.stringify(value));
       btn.disabled = true;
       try {
         if (live) await engine.tuneShare({quality: value.quality, mode: value.mode, fps: value.fps});
@@ -163,7 +165,7 @@ export function createCallUI(ctx) {
     const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
     if (kind === 'camera') {
       const choices = cameraChoices(devices, engine.camera?.getVideoTracks()[0], {mobile: matchMedia('(pointer:coarse)').matches});
-      return menu(anchor, [{header: 'Camera'}, ...choices.map(c => ({label: c.label, icon: 'video', active: c.active, run: async () => {try {S.prefs.camera = c.deviceId || ''; savePrefs(); await engine.selectCamera(c);} catch (err) {toast(mediaError(err), {tone: 'error'});}}})), 'sep', {label: S.prefs.mirror !== false ? 'Don’t mirror my video' : 'Mirror my video', icon: 'flipCamera', run: () => {S.prefs.mirror = S.prefs.mirror === false; savePrefs(); update();}}, {label: 'Video settings', icon: 'settings', run: () => ctx.openSettings('voice')}]);
+      return menu(anchor, [{header: 'Camera'}, ...choices.map(c => ({label: c.label, icon: 'video', active: c.active, run: async () => {try {await engine.selectCamera(c); savePrefs();} catch (err) {toast(mediaError(err), {tone: 'error'});}}})), 'sep', {label: S.prefs.mirror !== false ? 'Don’t mirror my video' : 'Mirror my video', icon: 'flipCamera', run: () => {S.prefs.mirror = S.prefs.mirror === false; savePrefs(); update();}}, {label: 'Video settings', icon: 'settings', run: () => ctx.openSettings('voice')}]);
     }
     const inputs = devices.filter(d => d.kind === 'audioinput'), outputs = devices.filter(d => d.kind === 'audiooutput');
     menu(anchor, [{header: 'Microphone'}, ...inputs.map((d, i) => ({label: d.label || 'Microphone ' + (i + 1), icon: 'mic', active: (S.prefs.input || 'default') === d.deviceId, run: async () => {S.prefs.input = d.deviceId; savePrefs(); await engine.switchInput().catch(err => toast(mediaError(err)));}})), ...(outputs.length ? ['sep', {header: 'Speaker'}, ...outputs.map((d, i) => ({label: d.label || 'Speaker ' + (i + 1), icon: 'volume', active: (S.prefs.output || 'default') === d.deviceId, run: () => {S.prefs.output = d.deviceId; savePrefs(); update();}}))] : []), 'sep', {label: S.prefs.noise !== false ? 'Noise suppression: On' : 'Noise suppression: Off', icon: 'audio', run: async () => {S.prefs.noise = S.prefs.noise === false; savePrefs(); await engine.switchInput().catch(() => {});}}, {label: 'Voice settings', icon: 'settings', run: () => ctx.openSettings('voice')}]);
@@ -191,7 +193,7 @@ export function createCallUI(ctx) {
     if (target && document.pictureInPictureEnabled) await target.requestPictureInPicture().catch(() => toast('Picture-in-picture is unavailable here.'));
     else toast('Turn on a camera or screen share to pop out the call.');
   }
-  function setLayout(next) {layout = next; localStorage.setItem('vela.call.layout', layout); update();}
+  function setLayout(next) {layout = next; localStorage.setItem('vela.next.call.layout', layout); update();}
   function layoutMenu(anchor) {
     menu(anchor, [{header: 'Layout'}, {label: 'Auto', icon: 'sparkles', hint: 'Grid, spotlight screen shares', active: layout === 'auto', run: () => setLayout('auto')}, {label: 'Grid', icon: 'grid', hint: 'Everyone the same size', active: layout === 'grid', run: () => setLayout('grid')}, {label: 'Spotlight', icon: 'speaker', hint: 'One big tile, others in a strip', active: layout === 'spotlight', run: () => setLayout('spotlight')}, 'sep', {label: S.prefs.hideNoVideo ? 'Show people without video' : 'Hide people without video', icon: 'users', run: () => {S.prefs.hideNoVideo = !S.prefs.hideNoVideo; savePrefs(); update();}}]);
   }
@@ -206,7 +208,7 @@ export function createCallUI(ctx) {
       'mic-menu': () => deviceMenu(b, 'mic'), 'cam-menu': () => deviceMenu(b, 'camera'),
       share: () => engine.screen ? shareMenu(b) : shareDialog(), 'share-settings': shareDialog, 'stop-share': stopShare,
       layout: () => layoutMenu(b), pip: popout, expand: () => toggleExpand(), fullscreen: () => toggleFullscreen(stage),
-      watch: () => watch?.open(), more: () => moreMenu(b)
+      moments: () => moments.open(), watch: () => watch?.open(), more: () => moreMenu(b)
     })[act]?.();
   });
   function shareMenu(anchor) {
@@ -214,7 +216,7 @@ export function createCallUI(ctx) {
     menu(anchor, [{header: 'You’re sharing your screen'}, {label: 'Change source', icon: 'refresh', run: async () => {try {await engine.startShare({...o});} catch (err) {if (err?.name !== 'NotAllowedError') toast(mediaError(err));}}}, {label: 'Quality & frame rate', icon: 'gauge', hint: `${o.quality === 'auto' ? 'Source' : o.quality + 'p'} · ${o.fps || 30} fps`, run: shareDialog}, {label: 'Stop sharing', icon: 'stopShare', danger: true, run: stopShare}]);
   }
   function moreMenu(anchor) {
-    menu(anchor, [{label: engine.deafened ? 'Undeafen' : 'Deafen', icon: engine.deafened ? 'deafen' : 'headphones', hint: 'Ctrl+Shift+D', run: toggleDeafen}, {label: 'Watch together', icon: 'film', run: () => watch?.open()}, {label: 'Change layout', icon: 'grid', run: () => layoutMenu(anchor)}, {label: 'Pop out call', icon: 'pip', run: popout}, 'sep', {label: 'Voice & video settings', icon: 'settings', run: () => ctx.openSettings('voice')}, {label: 'Connection info', icon: 'wifi', run: connectionInfo}]);
+    menu(anchor, [{label:'Camera & captures', icon:'camera', run:moments.open}, {label:'Choose camera', icon:'flipCamera', run:()=>deviceMenu(anchor,'camera')}, {label: engine.deafened ? 'Undeafen' : 'Deafen', icon: engine.deafened ? 'deafen' : 'headphones', hint: 'Ctrl+Shift+D', run: toggleDeafen}, {label: 'Watch together', icon: 'film', run: () => watch?.open()}, {label: 'Change layout', icon: 'grid', run: () => layoutMenu(anchor)}, {label: 'Pop out call', icon: 'pip', run: popout}, 'sep', {label: 'Voice & video settings', icon: 'settings', run: () => ctx.openSettings('voice')}, {label: 'Connection info', icon: 'wifi', run: connectionInfo}]);
   }
   function connectionInfo() {
     const d = modal('Connection info', '<div class="stats"></div>', {size: 'small'});
@@ -255,6 +257,7 @@ export function createCallUI(ctx) {
     }
     document.body.classList.add('in-call');
     const c = conversation(info.conversation);
+    stage.classList.toggle('fit-cameras',!!S.prefs.fitCamera);
     const {tiles, outgoing} = tilesFor();
     if (outgoing && !outgoingSound) outgoingSound = sound('call_calling', true);
     if (!outgoing && outgoingSound) {outgoingSound.pause(); outgoingSound = null;}
@@ -361,8 +364,9 @@ export function createCallUI(ctx) {
     const sharing = !!engine.screen;
     const html = ctl('mute', engine.muted ? 'micOff' : 'mic', engine.muted ? 'Unmute (Ctrl+Shift+M)' : 'Mute (Ctrl+Shift+M)', {off: engine.muted, chevron: 'mic-menu'}) +
       ctl('camera', engine.camera ? 'video' : 'videoOff', engine.camera ? 'Turn off camera' : 'Turn on camera', {off: !engine.camera, chevron: 'cam-menu'}) +
+      ctl('moments','camera','Camera & captures') +
       ctl('share', sharing ? 'share' : 'share', sharing ? 'Sharing — options' : 'Share screen', {on: sharing}) +
-      ctl('watch', 'film', 'Watch together', {on: !!watch?.active()}) +
+      ctl('watch', 'film', 'Watch together', {on: !!watch?.active(),cls:'watch-ctl'}) +
       ctl('deafen', engine.deafened ? 'deafen' : 'headphones', engine.deafened ? 'Undeafen' : 'Deafen', {off: engine.deafened, cls: 'hide-sm'}) +
       ctl('more', 'more', 'More options') +
       `<button type="button" class="ctl-leave" data-act="leave" aria-label="Leave call" data-tip="Leave call">${icon('hangup', 22)}</button>`;

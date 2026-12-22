@@ -1,22 +1,14 @@
 import {icon} from './ui/icons.js';
+import {editAvatar} from './studio/profile.js';
 import {modal, toast, confirmDialog} from './ui/kit.js';
 import {escape as e, avatar, mediaError} from './util.js';
 
+const THEMES = [['system','system','System'],['light','sun','Light'],['dark','moon','Graphite'],['night','sparkles','Midnight'],['ocean','drops','Lagoon'],['ember','glow','Ember'],['violet','wand','Iris'],['black','contrast','OLED'],['spruce','palette','Spruce']];
 const SECTIONS = [['profile', 'profile', 'My profile'], ['appearance', 'palette', 'Appearance'], ['voice', 'mic', 'Voice & video'], ['notifications', 'bell', 'Notifications'], ['privacy', 'shield', 'Privacy'], ['app', 'phoneDevice', 'Install app'], ['keys', 'keyboard', 'Shortcuts']];
-export const ACCENTS = [['#5b6cff', 'Indigo'], ['#0a84ff', 'Blue'], ['#14b8a6', 'Teal'], ['#22c55e', 'Green'], ['#f59e0b', 'Amber'], ['#f43f5e', 'Rose'], ['#a855f7', 'Violet'], ['#64748b', 'Slate']];
+export const ACCENTS = [['#6972fb', 'Indigo'], ['#0a84ff', 'Blue'], ['#14b8a6', 'Teal'], ['#22c55e', 'Green'], ['#f59e0b', 'Amber'], ['#f43f5e', 'Rose'], ['#a855f7', 'Violet'], ['#64748b', 'Slate']];
 
 function toggle(name, label, hint, on) {
   return `<label class="switch-row"><span><strong>${e(label)}</strong>${hint ? `<small>${e(hint)}</small>` : ''}</span><input type="checkbox" name="${name}" ${on ? 'checked' : ''}><i></i></label>`;
-}
-
-// Resize an image file to a square avatar data URL (keeps uploads small).
-async function avatarFrom(file) {
-  const bitmap = await createImageBitmap(file);
-  const size = 256, c = document.createElement('canvas');
-  c.width = c.height = size;
-  const s = Math.min(bitmap.width, bitmap.height);
-  c.getContext('2d').drawImage(bitmap, (bitmap.width - s) / 2, (bitmap.height - s) / 2, s, s, 0, 0, size, size);
-  return c.toDataURL('image/webp', 0.86);
 }
 
 export function openSettings(ctx, page = 'profile') {
@@ -34,37 +26,56 @@ export function openSettings(ctx, page = 'profile') {
     const back = `<button class="settings-back icon-btn" aria-label="Back">${icon('back', 20)}</button>`;
     const h = (t, sub) => `<header class="settings-head">${back}<div><h3>${e(t)}</h3>${sub ? `<p class="muted">${e(sub)}</p>` : ''}</div></header>`;
     if (id === 'profile') {
-      pageEl.innerHTML = h('My profile', 'How you appear to friends') + `<div class="profile-edit"><div class="profile-preview"><div class="banner"></div><label class="avatar-upload" title="Change photo">${avatar(S.user, 'xl', {presence: false})}<span class="avatar-edit">${icon('edit', 16)}</span><input type="file" accept="image/*" hidden></label><div class="pp-names"><strong data-pv-name></strong><span data-pv-handle></span></div></div>
-        <form class="form" data-profile><label class="field"><span>Display name</span><input name="name" maxlength="48" required value="${e(S.user.name)}"></label><label class="field"><span>Username</span><div class="input-prefix"><b>@</b><input name="handle" maxlength="20" pattern="[a-z0-9_]{3,20}" required value="${e(S.user.handle)}" autocapitalize="none" spellcheck="false"></div></label><label class="field"><span>Pronouns</span><input name="pronouns" maxlength="40" placeholder="Optional"></label><label class="field"><span>About me</span><textarea name="bio" maxlength="190" rows="3" placeholder="Say something about yourself"></textarea></label><label class="field"><span>Banner color</span><input name="banner" type="color" value="#5b6cff"></label><div class="form-actions"><button type="button" class="btn ghost" data-remove-avatar>Remove photo</button><button class="btn primary">Save changes</button></div><p class="form-error" role="alert"></p></form></div>`;
+      pageEl.innerHTML = h('My profile', 'How you appear to friends') + `<div class="profile-edit"><div class="profile-preview"><div class="banner"></div><label class="avatar-upload" title="Change photo" role="button" tabindex="0" aria-label="Change profile photo">${avatar(S.user, 'xl', {presence: false})}<span class="avatar-edit">${icon('edit', 16)}</span><input type="file" accept="image/*" hidden></label><div class="pp-names"><strong data-pv-name></strong><span data-pv-handle></span><small data-pv-pronouns></small><p data-pv-bio></p></div><button type="button" class="btn ghost small" data-change-photo>${icon('camera',16)} Change photo</button></div>
+        <form class="form" data-profile><label class="field"><span>Display name</span><input name="name" maxlength="48" required value="${e(S.user.name)}"></label><label class="field"><span>Username</span><div class="input-prefix"><b>@</b><input name="handle" maxlength="20" pattern="[a-z0-9_]{3,20}" required value="${e(S.user.handle)}" autocapitalize="none" spellcheck="false"></div></label><label class="field"><span>Pronouns</span><input name="pronouns" maxlength="40" placeholder="Optional"></label><label class="field"><span>About me</span><textarea name="bio" maxlength="190" rows="3" placeholder="Say something about yourself"></textarea></label><label class="field"><span>Banner color</span><input name="banner" type="color" value="#5b6cff"></label><div class="pf-banners">${ACCENTS.map(([c,n])=>`<button type="button" class="paper-chip" data-banner="${c}" aria-label="${n} banner" style="--ink:${c}"></button>`).join('')}</div><div class="form-actions"><button type="button" class="btn ghost" data-remove-avatar>Remove photo</button><button class="btn primary">Save changes</button></div><p class="form-error" role="alert"></p></form></div>`;
       const form = pageEl.querySelector('[data-profile]');
       let avatarValue = S.user.avatar || '';
-      const paint = () => {pageEl.querySelector('[data-pv-name]').textContent = form.name.value || 'Your name'; pageEl.querySelector('[data-pv-handle]').textContent = '@' + form.handle.value; pageEl.querySelector('.banner').style.background = form.banner.value; pageEl.querySelector('.avatar-upload .avatar').outerHTML = avatar({...S.user, name: form.name.value, avatar: avatarValue}, 'xl', {presence: false});};
-      api('/profiles/' + encodeURIComponent(S.user.uid)).then(({profile}) => {form.pronouns.value = profile.pronouns || ''; form.bio.value = profile.bio || ''; if (/^#[0-9a-f]{6}$/i.test(profile.banner || '')) form.banner.value = profile.banner; paint();}).catch(() => {});
-      form.oninput = paint; paint();
-      pageEl.querySelector('.avatar-upload input').onchange = async ev => {const f = ev.target.files[0]; if (!f) return; try {avatarValue = await avatarFrom(f); paint();} catch {toast('That image couldn’t be used.');}};
+      const paint = () => {pageEl.querySelector('[data-pv-name]').textContent = form.name.value || 'Your name'; pageEl.querySelector('[data-pv-handle]').textContent = '@' + form.handle.value; pageEl.querySelector('.banner').style.setProperty('--profile-color',form.banner.value);pageEl.querySelector('[data-pv-pronouns]').textContent=form.pronouns.value;pageEl.querySelector('[data-pv-bio]').textContent=form.bio.value; pageEl.querySelector('.avatar-upload .avatar').outerHTML = avatar({...S.user, name: form.name.value, avatar: avatarValue}, 'xl', {presence: false});};
+      const changed=new Set(),changeFile=pageEl.querySelector('.avatar-upload input');
+      const stale=()=>!d.open||!form.isConnected;
+      const err=form.querySelector('.form-error');
+      const ready=api('/profiles/'+encodeURIComponent(S.user.uid)).then(({profile})=>{
+        if(stale())return false;
+        if(!changed.has('pronouns'))form.pronouns.value=profile.pronouns||'';
+        if(!changed.has('bio'))form.bio.value=profile.bio||'';
+        if(!changed.has('banner')&&/^#[0-9a-f]{6}$/i.test(profile.banner||''))form.banner.value=profile.banner;
+        paint();return true;
+      }).catch(()=>false);
+      form.oninput=ev=>{changed.add(ev.target.name);paint();};paint();
+      pageEl.querySelectorAll('[data-banner]').forEach(b=>b.onclick=()=>{form.banner.value=b.dataset.banner;changed.add('banner');paint();});
+      pageEl.querySelector('[data-change-photo]').onclick=()=>changeFile.click();
+      pageEl.querySelector('.avatar-upload').onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();changeFile.click();}};
+      changeFile.onchange=async()=>{
+        const file=changeFile.files[0];if(!file)return;changeFile.value='';err.textContent='';
+        try{await editAvatar(file,value=>{if(!stale()){avatarValue=value;paint();}},()=>!stale());}
+        catch(problem){if(!stale())err.textContent=problem.message;}
+      };
       pageEl.querySelector('[data-remove-avatar]').onclick = () => {avatarValue = ''; paint();};
       form.onsubmit = async ev => {
         ev.preventDefault();
         const btn = form.querySelector('.primary'), err = form.querySelector('.form-error');
         btn.disabled = true; err.textContent = '';
         try {
+          const complete=await ready;if(stale())return;
+          if(!complete&&[...changed].some(k=>['pronouns','banner','bio'].includes(k)))throw Error('Profile data did not load. Reopen Settings to retry.');
           const r = await api('/me', {method: 'PUT', body: {name: form.name.value.trim(), handle: form.handle.value.trim().toLowerCase(), avatar: avatarValue, status: S.user.status}});
           S.user = r.user;
-          await api('/profiles/' + encodeURIComponent(S.user.uid), {method: 'PUT', body: {bio: form.bio.value, pronouns: form.pronouns.value, banner: form.banner.value}});
+          if(complete)await api('/profiles/' + encodeURIComponent(S.user.uid), {method: 'PUT', body: {bio: form.bio.value, pronouns: form.pronouns.value, banner: form.banner.value}});
           toast('Profile saved', {tone: 'success'});
-          refresh();
+          refresh().catch(()=>{});
         } catch (error) {err.textContent = error.message;}
         btn.disabled = false;
       };
     }
     if (id === 'appearance') {
       const p = S.prefs;
-      pageEl.innerHTML = h('Appearance', 'Make Vela yours') + `<div class="form"><div class="field"><span>Theme</span><div class="theme-cards">${[['system', 'system', 'System'], ['light', 'sun', 'Light'], ['dark', 'moon', 'Dark']].map(([v, ic, l]) => `<button class="theme-card t-${v}" data-theme="${v}" aria-pressed="${p.theme === v}"><span class="tc-preview"><i></i><i></i><i></i></span><span>${icon(ic, 16)} ${l}</span></button>`).join('')}</div></div>
-        <div class="field"><span>Accent color</span><div class="swatches">${ACCENTS.map(([c, n]) => `<button class="swatch" style="--c:${c}" data-accent="${c}" aria-label="${n}" aria-pressed="${p.accent === c}"></button>`).join('')}</div></div>
+      pageEl.innerHTML = h('Appearance', 'Make Vela yours') + `<div class="form"><div class="field"><span>Theme</span><div class="theme-cards">${THEMES.map(([v, ic, l]) => `<button class="theme-card t-${v}" data-theme="${v}" aria-pressed="${p.theme === v}"><span class="tc-preview"><i></i><i></i><i></i></span><span>${icon(ic, 16)} ${l}</span></button>`).join('')}</div></div>
+        <div class="field"><span>Accent color</span><div class="swatches">${ACCENTS.map(([c, n]) => `<button class="swatch" style="--c:${c}" data-accent="${c}" aria-label="${n}" aria-pressed="${p.accent === c}"></button>`).join('')}<label class="swatch paper-chip custom" title="Custom accent"><input type="color" aria-label="Custom accent" value="${e(p.accent)}"></label></div></div>
         <label class="field"><span>Message text size · <output>${p.textSize}px</output></span><input type="range" name="textSize" min="13" max="20" value="${p.textSize}"></label>
         ${toggle('compact', 'Compact messages', 'Fit more messages on screen', p.compact)}${toggle('reduced', 'Reduce motion', 'Minimize animations', p.reduced)}${toggle('bubbles', 'Show my messages on the right', 'Classic chat-bubble alignment', p.bubbles !== false)}</div>`;
       pageEl.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => {p.theme = b.dataset.theme; savePrefs(); show('appearance');});
       pageEl.querySelectorAll('[data-accent]').forEach(b => b.onclick = () => {p.accent = b.dataset.accent; savePrefs(); show('appearance');});
+      pageEl.querySelector('[aria-label="Custom accent"]').oninput=ev=>{p.accent=ev.target.value;pageEl.querySelectorAll('[data-accent]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.accent===p.accent));savePrefs();};
       pageEl.querySelector('[name=textSize]').oninput = ev => {p.textSize = +ev.target.value; ev.target.previousElementSibling.querySelector('output').textContent = p.textSize + 'px'; savePrefs();};
       for (const k of ['compact', 'reduced', 'bubbles']) pageEl.querySelector(`[name=${k}]`).onchange = ev => {p[k] = ev.target.checked; savePrefs();};
     }

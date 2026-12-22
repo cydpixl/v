@@ -1,6 +1,7 @@
 // Vela owns only its scoped shell cache. Private API/media responses bypass it.
 const VERSION='pwa-chrome-media-20261108';
-const PREFIX='vela-shell-';
+// Cache Storage is shared across all projects on this GitHub Pages origin.
+const PREFIX='vela-next-shell-'+new URL(self.registration.scope).pathname+'-';
 const CACHE=PREFIX+VERSION;
 const ROOT=new URL('./',self.registration.scope).href;
 const PRECACHE=/* VELA_PRECACHE */['./','./manifest.webmanifest','./favicon.svg','./vela-mark.svg','./icons/icon-192.png','./icons/icon-512.png'];

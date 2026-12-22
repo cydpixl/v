@@ -11,7 +11,9 @@ import {
   Moon, Sun, Laptop, AudioLines, Wifi, WifiOff, RefreshCw, SquarePen, Link, Info, CircleUser,
   Palette, Smartphone, Clock3, Hash, Crown, AtSign, Expand, SwitchCamera, ImagePlay, Music,
   CircleAlert, Keyboard, Lock, Circle, Moon as MoonIcon, MinusCircle, EyeOff, CornerUpLeft, Inbox,
-  createElement
+  Gamepad2, Brush, Eraser, Undo2, Redo2, CircleDot, Scissors, Star, Move, Contrast, Droplets,
+  PenLine, SunDim, PaintBucket, CameraOff, ScanLine, Dices, Trophy, Hand, Scroll, Swords, Disc3,
+  Highlighter, Shapes, RectangleHorizontal as Box, Minus, Rainbow, Wand2, FlipHorizontal, Clapperboard, Heart, createElement
 } from 'lucide';
 
 const map = {
@@ -32,7 +34,12 @@ const map = {
   profile: CircleUser, palette: Palette, phoneDevice: Smartphone, clock: Clock3, hash: Hash, crown: Crown,
   at: AtSign, expandAll: Expand, flipCamera: SwitchCamera, gif: ImagePlay, music: Music, alert: CircleAlert,
   keyboard: Keyboard, lock: Lock, dot: Circle, idle: MoonIcon, dnd: MinusCircle, invisible: EyeOff,
-  jump: CornerUpLeft, inbox: Inbox
+  jump: CornerUpLeft, inbox: Inbox, games: Gamepad2, brush: Brush, eraser: Eraser,
+  undo: Undo2, redo: Redo2, record: CircleDot, clip: Scissors, star: Star, move: Move,
+  contrast: Contrast, drops: Droplets, pen: PenLine, glow: SunDim, fill: PaintBucket,
+  noCamera: CameraOff, frame: ScanLine, dice: Dices, trophy: Trophy, hand: Hand, paper: Scroll,
+  duel: Swords, disc: Disc3, marker: Highlighter, shapes: Shapes, box: Box, line: Minus,
+  rainbow: Rainbow, wand: Wand2, mirror: FlipHorizontal, movie: Clapperboard, heart: Heart
 };
 
 const cache = new Map();
