@@ -1,6 +1,6 @@
 import {modal, $} from './ui/kit.js';
 import {icon} from './ui/icons.js';
-import {cameraChoices, openCameraStream} from './camera-devices.mjs';
+import {cameraChoices, openCameraStream, requestMedia} from './camera-devices.mjs';
 
 const MAX_RECORDING_MS = 60_000;
 
@@ -9,7 +9,7 @@ export function openChatCamera({preferred = '', onAttach}) {
   const media = navigator.mediaDevices;
   const isMobile = matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   let stream, generation = 0, choice = {deviceId: preferred, facingMode: isMobile ? 'environment' : ''};
-  let attachment = null, url = '', recording = false, timer;
+  let attachment = null, url = '', recording = false, taking = false, timer;
   let microphone;
   const Recorder = globalThis.MediaRecorder;
   const format = ['video/mp4', 'video/webm'].find(type => Recorder?.isTypeSupported(type));
@@ -47,14 +47,14 @@ export function openChatCamera({preferred = '', onAttach}) {
   media?.addEventListener?.('devicechange', devicesChanged);
   function setStatus(message) {status.textContent = message; status.hidden = !message;}
   function fail(err) {
-    setStatus(({NotAllowedError:'Allow camera access in your browser and try again.', NotFoundError:'No camera was found. Plug one in or choose a different camera.', NotReadableError:'This camera is busy or unavailable. Close other camera apps and try again.', OverconstrainedError:'This camera is unavailable. Choose another camera.'})[err?.name] || 'Couldn’t open the camera. Try again or choose a different camera.');
+    setStatus(({NotAllowedError:'Allow camera access in your browser and try again.', NotFoundError:'No camera was found. Plug one in or choose a different camera.', NotReadableError:'This camera is busy or unavailable. Close other camera apps and try again.', OverconstrainedError:'This camera is unavailable. Choose another camera.', TimeoutError:'The camera didn’t start. Close other apps using it, then try again.'})[err?.name] || 'Couldn’t open the camera. Try again or choose a different camera.');
     retry.hidden = false; picker.disabled = false;
   }
   async function start(next, strict = false) {
     const g = ++generation;
     review.pause(); review.removeAttribute('src'); review.load(); review.hidden = true;
     recording = false; clearTimeout(timer); releaseMic();
-    clear(); stop(); video.srcObject = null; video.hidden = true; image.hidden = true; image.removeAttribute('src');
+    clear(); stop(); taking = false; video.srcObject = null; video.hidden = true; image.hidden = true; image.removeAttribute('src');
     capture.hidden = use.disabled = false; capture.disabled = record.disabled = true;
     record.hidden = !format; finish.hidden = true; use.hidden = retake.hidden = retry.hidden = true;
     picker.disabled = true; setStatus('Opening camera…');
@@ -76,7 +76,11 @@ export function openChatCamera({preferred = '', onAttach}) {
       });
       await video.play();
       if (g !== generation || !d.open) return;
-      setStatus(''); capture.disabled = record.disabled = !video.videoWidth;
+      // Some cameras report a stream well before the first picture arrives.
+      if (!video.videoWidth) await new Promise(done => {video.addEventListener('resize', done, {once: true}); video.addEventListener('loadeddata', done, {once: true}); setTimeout(done, 5000);});
+      if (g !== generation || !d.open) return;
+      if (!video.videoWidth) throw Object.assign(Error('No picture'), {name: 'TimeoutError'});
+      setStatus(''); capture.disabled = record.disabled = false;
     } catch (err) {
       if (g !== generation || !d.open) return;
       stop(); video.srcObject = null; video.hidden = true; fail(err); void list(g).catch(() => {});
@@ -86,13 +90,15 @@ export function openChatCamera({preferred = '', onAttach}) {
   retry.onclick = () => void start(choice);
   retake.onclick = () => void start(choice);
   capture.onclick = () => {
-    if (!video.videoWidth || !video.videoHeight || !stream || capture.disabled) return;
-    capture.disabled = record.disabled = true;
+    if (!video.videoWidth || !video.videoHeight || !stream || capture.disabled || taking) return;
+    taking = capture.disabled = record.disabled = true;
     const g = generation, frame = document.createElement('canvas');
     const scale = Math.min(1, 1920 / Math.max(video.videoWidth,video.videoHeight));
     frame.width = Math.round(video.videoWidth * scale); frame.height = Math.round(video.videoHeight * scale);
-    frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);
+    try {frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);}
+    catch {taking = false; capture.disabled = record.disabled = false; return setStatus('Couldn’t capture the photo. Try again.');}
     frame.toBlob(blob => {
+      taking = false;
       if (g !== generation || !d.open) return;
       if (!blob) {setStatus('Couldn’t capture the photo. Try again.'); capture.disabled = record.disabled = false; return;}
       showCapture(blob, 'photo', 'jpg', 'image/jpeg');
@@ -118,8 +124,8 @@ export function openChatCamera({preferred = '', onAttach}) {
     if (!format || !stream || record.disabled) return;
     const g = generation;
     recording = picker.disabled = capture.disabled = record.disabled = true;
-    setStatus('Requesting microphone...');
-    const audio = await media.getUserMedia({audio:true, video:false}).catch(() => null);
+    setStatus('Starting…');
+    const audio = await requestMedia(media, {audio:true, video:false}, 12_000).catch(() => null);
     if (g !== generation || !d.open || stream?.getVideoTracks()[0]?.readyState !== 'live') {
       audio?.getTracks().forEach(track => track.stop());
       if (g === generation) recording = false;

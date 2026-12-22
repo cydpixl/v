@@ -7,7 +7,7 @@ import {applySharedPlayback, cancelSharedPlayback} from './cinema/shared-playbac
 const fmt = s => {s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0');};
 
 // Synchronized video playback inside a call, using the existing movie-room API.
-export function createWatchTogether({api, engine, S, user, host}) {
+export function createWatchTogether({api, engine, S, user}) {
   let library = [], tile = null, room = null, movie = null, source = '', revision = 0, heartbeat = null, poll = null, fresh = false, observed = null;
   const cid = () => engine.info?.conversation;
   const isHost = state => state?.controller === S.user.uid;
@@ -21,7 +21,7 @@ export function createWatchTogether({api, engine, S, user, host}) {
 
   async function open() {
     if (!engine.info) return toast('Join a call to watch together.');
-    if (tile) return tile.scrollIntoView({block: 'nearest'});
+    if (tile) return toast('You’re already watching something. Close it to pick another.');
     const d = modal('Watch together', `<p class="muted">Pick a video. Everyone in the call sees it in sync — play, pause and seeking are shared.</p><div class="picker-search">${icon('search', 16)}<input type="search" placeholder="Search videos" aria-label="Search videos"></div><div class="watch-grid" aria-busy="true"><p class="muted">Loading…</p></div>`, {wide: true});
     const grid = d.querySelector('.watch-grid'), input = d.querySelector('input');
     const draw = () => {
@@ -29,7 +29,7 @@ export function createWatchTogether({api, engine, S, user, host}) {
       const list = library.filter(m => !q || label(m).toLowerCase().includes(q));
       grid.setAttribute('aria-busy', 'false');
       grid.innerHTML = list.length ? list.slice(0, 120).map(m => `<button class="watch-card" data-id="${e(m.id)}">${safeURL(m.poster) ? `<img src="${e(safeURL(m.poster))}" alt="" loading="lazy">` : `<span class="watch-ph">${icon('film', 28)}</span>`}<span><strong>${e(label(m))}</strong><small>${e([m.year, m.duration ? fmt(m.duration) : ''].filter(Boolean).join(' · '))}</small></span></button>`).join('') : '<p class="muted">No shared videos available.</p>';
-      grid.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => {d.close(); await start(library.find(m => m.id === b.dataset.id), true);});
+      grid.querySelectorAll('[data-id]').forEach(b => b.onclick = () => {d.close(); start(library.find(m => m.id === b.dataset.id), true).catch(err => {stop(false); toast(err.message, {tone: 'error'});});});
     };
     input.oninput = draw;
     try {await loadLibrary(); draw();} catch (err) {grid.innerHTML = `<p class="form-error">${e(err.message)}</p>`;}
@@ -46,7 +46,7 @@ export function createWatchTogether({api, engine, S, user, host}) {
       const a = ev.target.closest('[data-w]')?.dataset.w;
       if (a === 'toggle') control(video.paused ? 'play' : 'pause');
       if (a === 'sync') resync();
-      if (a === 'fs') toggleFullscreen(tile);
+      if (a === 'fs') tile.requestFullscreen ? toggleFullscreen(tile) : video.webkitEnterFullscreen?.();
       if (a === 'close') stop(true);
     });
     tile.addEventListener('dblclick', ev => {if (!ev.target.closest('.watch-bar')) toggleFullscreen(tile);});
@@ -61,7 +61,6 @@ export function createWatchTogether({api, engine, S, user, host}) {
     room = cid();
     movie = m;
     ensureTile();
-    host().append(tile);
     tile.querySelector('.tile-name').textContent = label(m);
     status('Loading…');
     const result = await api('/movies/' + encodeURIComponent(m.id) + '/play', {method: 'POST'});
@@ -128,7 +127,6 @@ export function createWatchTogether({api, engine, S, user, host}) {
   function sync() {
     const info = engine.info;
     if (!info) {if (tile) stop(false); observed = null; return;}
-    if (tile && tile.parentElement !== host() && !tile.parentElement?.classList.contains('call-spot')) host().append(tile);
     if (tile) tile.querySelector('video').muted = !!engine.deafened;
     if (observed !== info.id) {
       observed = info.id;
@@ -138,5 +136,5 @@ export function createWatchTogether({api, engine, S, user, host}) {
   function onLive(data) {
     if (data.type === 'movie-state' && cid() && (!data.conversation || data.conversation === cid())) apply(data.state, data.serverNow).catch(() => {});
   }
-  return {open, sync, onLive, active: () => !!tile, stop};
+  return {open, sync, onLive, active: () => !!tile, tile: () => tile, stop};
 }

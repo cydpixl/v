@@ -6,14 +6,16 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "check": "node --check src/app.js && node --check src/calls-ui.js && node --check src/watch-together.js && node --check src/settings.js && node --check src/pwa.js && node --check src/util.js && node --check src/ui/icons.js && node --check src/ui/kit.js && node --check src/ui/pickers.js && node --check src/call.js && node --check src/call-quality.mjs && node --check src/outbox.js && node --check src/upload-queue.js && node --check src/upload-transport.js && node --check src/api-transport.mjs && node --check src/config.js && node --check scripts/pwa-shell.mjs && node --check worker/index.js && node scripts/test-api-transport.mjs && node scripts/test-outbox.mjs && node scripts/test-message-markdown.mjs && node scripts/test-call-quality.mjs",
+    "check": "node scripts/check.mjs",
     "deploy": "npm run build && wrangler deploy",
     "build:github": "node scripts/build-github.mjs",
     "build:next": "node scripts/build-next.mjs",
     "test:outbox": "node scripts/test-outbox.mjs",
     "test:markdown": "node scripts/test-message-markdown.mjs",
     "test:call-quality": "node scripts/test-call-quality.mjs",
-    "qa:ui": "node scripts/qa-ui.mjs"
+    "qa:ui": "node scripts/qa-ui.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "qa:next": "node scripts/qa-next.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",

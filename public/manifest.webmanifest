@@ -6,9 +6,10 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "display_override": ["standalone"],
   "orientation": "any",
-  "background_color": "#0e0f13",
-  "theme_color": "#4f5ffa",
+  "background_color": "#0a0d19",
+  "theme_color": "#0a0d19",
   "categories": ["social", "communication"],
   "launch_handler": { "client_mode": "focus-existing" },
   "icons": [

@@ -1,8 +1,13 @@
 import '@fontsource-variable/inter';
 import './styles/app.css';
 import './styles/studio.css';
+import './styles/calls.css';
+import './styles/play.css';
+import './styles/settings.css';
+import './styles/mobile.css';
 import {syncAvatarMotion} from './studio/profile.js';
-import {auth, persistAuthSession, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut} from './auth.js';
+import {auth, onAuthStateChanged, signOut} from './auth.js';
+import {authScreen, profileSetup, splash, unreachable, takePendingSignup} from './auth-ui.js';
 import {apiURL, assetURL, socketURL, API_ORIGIN, API_DIRECT_ORIGIN} from './config.js';
 import {requestApiWithRecovery} from './api-transport.mjs';
 import {uploadRequest as sendUploadRequest} from './upload-transport.js';
@@ -10,7 +15,16 @@ import {createOutboxPump} from './outbox.js';
 import {createUploadQueue} from './upload-queue.js';
 import {customEmojiIds} from './emoji-size.js';
 import {CallEngine} from './call.js';
-import {createCallUI} from './calls-ui.js';
+import {createCallUI} from './calls/call-ui.js';
+import {createActivities} from './activities/index.js';
+import {makeTones} from './games/tones.js';
+import {setHTML, patchList, forgetHTML} from './ui/dom.js';
+import {setupMedia, clearMedia, adoptLocal, watchMedia, saveFile, sourceFor, thumbFor} from './chat/media-cache.js';
+import {attachmentsOf, mediaHTML} from './chat/attachments.js';
+import {openMediaPanel} from './chat/media-panel.js';
+import {createStatus} from './status.js';
+import {bindMobile} from './mobile.js';
+import {isPhone} from './calls/device.js';
 import {createWatchTogether} from './watch-together.js';
 import {openSettings} from './settings.js';
 import {registerPWA, pwa} from './pwa.js';
@@ -23,12 +37,13 @@ const BOT = 'vela-system-bot-v1';
 const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🔥', '🎉'];
 const root = $('#app');
 const S = {user: null, friends: [], conversations: [], blocks: [], blockedBy: [], active: null, view: 'chats', friendTab: 'online', messages: [], more: false, detached: false, reply: null, editing: null, uploads: [], uploading: [], outbox: [], prefs: {}, options: {}, convOptions: {}, incoming: null, live: false, panel: null, highlight: null, listFilter: ''};
-const defaults = {theme: 'night', accent: '#6972fb', textSize: 15, compact: false, reduced: false, bubbles: true, sounds: true, notify: true, previews: true, muted: false, volume: 100, userVolumes: {}, noise: true, echo: true, gain: true, mirror: true, input: '', output: '', camera: '', hideNoVideo: false, joinMuted: false};
-let engine, callUI, watch, queue, live, liveRetry, liveGen = 0, liveFails = 0, refreshTimer, refreshing = null, dirty = false, authMode = 'login';
+const defaults = {theme: 'night', accent: '#6972fb', textSize: 15, compact: false, reduced: false, bubbles: true, sounds: true, notify: true, previews: true, muted: false, volume: 100, userVolumes: {}, noise: true, echo: true, gain: true, mirror: true, input: '', output: '', camera: '', joinMuted: false, uiScale: 92, callView: 'auto', callChat: 'auto', videoFit: 'smart', hideSelf: false, pipShow: 'them', pipControls: false, autoPip: false, captureScope: 'all', gameSounds: true, enterSends: true, quickReactions: true, botLevel: 1};
+let engine, callUI, watch, queue, activities, status, live, liveRetry, liveGen = 0, liveFails = 0, refreshTimer, refreshing = null, dirty = false, booting = '';
+const tones = makeTones(() => S.prefs);
 const cache = new Map();
 const typingPeople = new Map();
 let typingPulse = null;
-const mobile = () => matchMedia('(max-width: 760px)').matches;
+const mobile = isPhone;
 
 // ---------------------------------------------------------------- API
 let clockOffset = 0;
@@ -94,6 +109,9 @@ function applyPrefs() {
   html.dataset.density = p.compact ? 'compact' : 'comfy';
   html.dataset.motion = p.reduced ? 'reduced' : 'full';
   html.dataset.align = p.bubbles === false ? 'left' : 'bubbles';
+  // Interface size. Phones and tablets already have their own zoom.
+  const scale = 'currentCSSZoom' in Element.prototype && matchMedia('(hover: hover) and (min-width: 761px)').matches ? Math.max(75, Math.min(130, p.uiScale || 92)) / 100 : 1;
+  html.style.setProperty('--ui', scale);
   html.style.setProperty('--accent', p.accent || defaults.accent);
   html.style.setProperty('--msg-size', (p.textSize || 15) + 'px');
   const accent = p.accent || defaults.accent;
@@ -104,7 +122,11 @@ function applyPrefs() {
   $$('meta[name=theme-color]').forEach(m => m.setAttribute('content', color));
 }
 systemDark.addEventListener('change', () => S.prefs.theme === 'system' && applyPrefs());
-function loadPrefs() {S.prefs = {...defaults, ...readJSON('vela.next.prefs.' + S.user.uid, {})}; applyPrefs();}
+function loadPrefs() {
+  S.prefs = {...defaults, ...readJSON('vela.next.prefs.' + S.user.uid, {})};
+  S.prefs.volume = Math.min(100, S.prefs.volume ?? 100);
+  applyPrefs();
+}
 function savePrefs() {
   localStorage.setItem('vela.next.prefs.' + S.user.uid, JSON.stringify(S.prefs));
   applyPrefs();
@@ -112,74 +134,44 @@ function savePrefs() {
   callUI?.update();
 }
 
-// ---------------------------------------------------------------- auth
-function authScreen(error = '') {
-  const signup = authMode === 'signup';
-  root.innerHTML = `<main class="auth"><div class="auth-art" aria-hidden="true"><div class="orb a"></div><div class="orb b"></div></div><form class="auth-card" id="auth-form"><img class="auth-logo" src="${assetURL('vela-mark.svg')}" alt=""><h1>${signup ? 'Create your account' : 'Welcome back'}</h1><p class="muted">${signup ? 'Pick a name and username to get started.' : 'Sign in to keep chatting.'}</p>${signup ? '<label class="field"><span>Display name</span><input name="name" autocomplete="name" maxlength="48" required></label>' : ''}<label class="field"><span>${signup ? 'Username' : 'Username or email'}</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="100" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="6" required></label><p class="form-error" role="alert">${e(error)}</p><button class="btn primary block" type="submit">${signup ? 'Create account' : 'Sign in'}</button><p class="auth-switch">${signup ? 'Already have an account?' : 'New to Vela?'} <button type="button" class="link" data-toggle>${signup ? 'Sign in' : 'Create an account'}</button></p>${signup ? '' : '<button type="button" class="link subtle" data-reset>Forgot your password?</button>'}</form></main>`;
-  const form = $('#auth-form');
-  form.querySelector('[data-toggle]').onclick = () => {authMode = signup ? 'login' : 'signup'; authScreen();};
-  form.querySelector('[data-reset]')?.addEventListener('click', async () => {
-    const v = form.handle.value.trim();
-    if (!v.includes('@')) return form.querySelector('.form-error').textContent = 'Enter the email on your account to reset your password.';
-    await sendPasswordResetEmail(auth, v).then(() => toast('Password reset email sent.', {tone: 'success'})).catch(err => form.querySelector('.form-error').textContent = err.message);
-  });
-  form.onsubmit = async ev => {
-    ev.preventDefault();
-    const handle = form.handle.value.trim().toLowerCase(), email = handle.includes('@') ? handle : handle + '@users.connections.invalid', name = form.name?.value.trim() || '';
-    const err = form.querySelector('.form-error');
-    if (signup && (!name || !/^[a-z0-9_]{3,20}$/.test(handle))) return err.textContent = 'Use a display name and a username of 3–20 letters, numbers or underscores.';
-    form.querySelectorAll('button,input').forEach(x => x.disabled = true);
-    err.textContent = '';
-    pendingSignup = signup ? {name, handle} : null;
-    try {
-      await persistAuthSession();
-      await (signup ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, email, form.password.value);
-    } catch (error) {
-      pendingSignup = null;
-      err.textContent = {'auth/invalid-credential': 'That username or password is incorrect.', 'auth/email-already-in-use': 'That username is taken. Sign in instead.', 'auth/too-many-requests': 'Too many attempts. Try again later.', 'auth/network-request-failed': 'Can’t reach sign-in. Check your connection.'}[error.code] || error.message;
-      form.querySelectorAll('button,input').forEach(x => x.disabled = false);
-    }
-  };
-}
-let pendingSignup = null;
-function profileSetup(fbUser, values = {}, error = '') {
-  root.innerHTML = `<main class="auth"><div class="auth-art" aria-hidden="true"><div class="orb a"></div><div class="orb b"></div></div><form class="auth-card" id="setup"><img class="auth-logo" src="${assetURL('vela-mark.svg')}" alt=""><h1>Finish your profile</h1><p class="muted">Choose how friends will find you.</p><label class="field"><span>Display name</span><input name="name" maxlength="48" required value="${e(values.name || '')}"></label><label class="field"><span>Username</span><input name="handle" maxlength="20" required autocapitalize="none" value="${e(values.handle || '')}"></label><p class="form-error" role="alert">${e(error)}</p><button class="btn primary block">Continue</button><button type="button" class="link subtle" data-out>Use another account</button></form></main>`;
-  $('#setup [data-out]').onclick = () => signOut(auth);
-  $('#setup').onsubmit = ev => {
-    ev.preventDefault();
-    const f = ev.currentTarget, name = f.name.value.trim(), handle = f.handle.value.trim().toLowerCase();
-    if (!name || !/^[a-z0-9_]{3,20}$/.test(handle)) return f.querySelector('.form-error').textContent = 'Use a display name and a username of 3–20 letters, numbers or underscores.';
-    f.querySelectorAll('button,input').forEach(x => x.disabled = true);
-    startup(fbUser, {name, handle});
-  };
-}
-function splash(text = '') {root.innerHTML = `<div class="splash"><img src="${assetURL('vela-mark.svg')}" alt=""><div class="spinner"></div>${text ? `<p>${e(text)}</p>` : ''}</div>`;}
-
+// ---------------------------------------------------------------- boot
 async function startup(fbUser, profile) {
   const current = () => auth.currentUser?.uid === fbUser.uid;
+  if (booting === fbUser.uid) return;
+  booting = fbUser.uid;
+  const slow = setTimeout(() => {if (!S.user && current()) unreachable(root, 'Vela is taking too long to answer. Your account is still signed in.');}, 25_000);
   try {
     const data = await api('/me');
     if (!current()) return;
-    S.user = data.user;
-    if (!S.user) {
-      if (!profile) return profileSetup(fbUser);
-      try {S.user = (await api('/me', {method: 'PUT', body: profile})).user;} catch (error) {return profileSetup(fbUser, profile, error.message);}
+    let me = data.user;
+    if (!me) {
+      const setup = (values, error) => profileSetup(root, {values, error, onSubmit: next => startup(fbUser, next)});
+      if (!profile) return setup();
+      try {me = (await api('/me', {method: 'PUT', body: profile})).user;} catch (error) {return setup(profile, error.message);}
     }
+    if (S.user) return;
+    S.user = me;
+    clearTimeout(slow);
     loadPrefs();
+    setupMedia({api, owner: S.user.uid});
     S.outbox = readJSON('vela.next.outbox.' + S.user.uid, []);
     engine = new CallEngine({api, user: S.user, settings: S.prefs});
-    watch = createWatchTogether({api, engine, S, user, host: () => callUI.stageTileHost()});
-    callUI = createCallUI({attachCapture:attachToChat,engine, S, api, user, title, other, conversation, openChat, sound, refresh, savePrefs, watch, notify, profile: showProfile, openSettings: page => settings(page), onChange: () => {renderSideCall(); placeStage(false);}, onClock: status => {const s = $('#side-call small'), c = conversation(engine.info?.conversation); if (s) s.textContent = title(c) + ' · ' + status;}});
+    watch = createWatchTogether({api, engine, S, user});
+    activities = createActivities({engine, S, user, tones, watch, attach: file => attachToChat(engine.info?.conversation, file)});
+    status = createStatus({S, api, changed: () => {renderMe(); renderHead();}});
+    callUI = createCallUI({attachCapture: attachToChat, engine, S, api, user, title, conversation, openChat, sound, refresh, savePrefs, watch, activities, notify, scrollLatest, minimize: goHome, profile: showProfile, openSettings: settings, onChange: () => {placeStage(false); renderHead(); renderSideCall();}, onClock: text => {const s = $('#side-call small'); if (s && s.textContent !== text) s.textContent = text;}});
     queue = createUploadQueue({api, self: () => S.user, modal, toast, onReady: async (job, {explicit} = {}) => {if (explicit && job.conversation !== S.active) await openChat(job.conversation); if (job.conversation !== S.active || !job.upload) return toast(job.name + ' is ready in Uploads.'); if (!S.uploads.some(u => u.id === job.upload.id)) S.uploads.push(job.upload); renderTray();}});
     shell();
     document.body.append(callUI.float, callUI.ring);
-    await api('/session', {method: 'POST'}).catch(() => {});
+    bindMobile({S, back: goHome, reply: startReply, chatting: () => !!S.active});
+    api('/session', {method: 'POST'}).catch(() => {});
+    void status.load();
     await Promise.all([refresh(), api('/preferences').then(d => {S.options = d.preferences || {}; S.convOptions = d.conversations || {};}).catch(() => {}), queue.load().catch(() => {})]);
     renderSidebar();
     const params = new URLSearchParams(location.search);
     if (params.get('message')) jump(params.get('message')).catch(() => {});
-    else if (params.get('c') && conversation(params.get('c'))) openChat(params.get('c'));
-    else if (params.get('view') === 'friends') {S.view = 'friends'; renderSidebar(); renderFriends();}
+    else if (params.get('c') && conversation(params.get('c')) && !mobile()) openChat(params.get('c'));
+    else if (params.get('view') === 'friends') showTab('friends');
     else if (params.get('new')) {renderMain(); newConversation();}
     else if (!mobile()) {const last = localStorage.getItem('vela.next.last.' + S.user.uid); if (last && conversation(last)) openChat(last); else renderMain();}
     else renderMain();
@@ -187,18 +179,16 @@ async function startup(fbUser, profile) {
     clearInterval(refreshTimer);
     refreshTimer = setInterval(() => {if (!document.hidden && navigator.onLine) refresh().catch(() => {});}, 30000);
     outbox.flush();
-    registerPWA({toast});
   } catch (error) {
     if (!current()) return;
-    if (profile && !S.user) return profileSetup(fbUser, profile, error.message);
-    root.innerHTML = `<main class="auth"><div class="auth-card"><img class="auth-logo" src="${assetURL('vela-mark.svg')}" alt=""><h1>${navigator.onLine ? 'Can’t connect' : 'You’re offline'}</h1><p class="muted">${e(navigator.onLine ? error.message : 'Reconnect to load your conversations.')}</p><button class="btn primary block" data-retry>Try again</button><button class="link subtle" data-out>Use another account</button></div></main>`;
-    $('[data-retry]').onclick = () => location.reload();
-    $('[data-out]').onclick = () => signOut(auth);
-  }
+    console.error(error);
+    unreachable(root, error.message);
+  } finally {clearTimeout(slow); if (booting === fbUser.uid) booting = '';}
 }
 async function logout() {
   try {await engine?.leave();} catch {}
   await api('/session', {method: 'DELETE'}).catch(() => {});
+  await clearMedia().catch(() => {});
   await signOut(auth);
   location.reload();
 }
@@ -212,10 +202,10 @@ async function refresh() {
       dirty = false;
       const data = await api('/state');
       if (S.user?.uid !== uid) return;
-      Object.assign(S, {user: data.user, friends: data.friends || [], conversations: data.conversations || [], blocks: data.blocks || [], blockedBy: data.blockedBy || []});
+      Object.assign(S, {user: {...data.user, custom_status: S.user.custom_status}, friends: data.friends || [], conversations: data.conversations || [], blocks: data.blocks || [], blockedBy: data.blockedBy || []});
       if (S.active && !active()) {S.active = null; renderMain();}
       renderSidebar();
-      if (S.view === 'friends' && !S.active) renderFriends();
+      if (S.view === 'friends' && !S.active && S.friendTab !== 'add') renderFriends();
       if (S.active) {renderHead(); renderReceipts(); if (S.panel === 'info') renderPanel();}
       callUI?.syncIncoming();
       callUI?.update();
@@ -231,22 +221,49 @@ async function refresh() {
 function shell() {
   root.innerHTML = `<div class="app">
     <aside class="sidebar" aria-label="Conversations">
-      <div class="side-head"><div class="brand"><img src="${assetURL('vela-mark.svg')}" alt=""><strong>Vela</strong></div><div class="side-actions">${iconButton('games', 'Games', 'data-a="games"')}${iconButton('addUser', 'Add friend', 'data-a="add-friend"')}${iconButton('compose', 'New message', 'data-a="compose"')}</div></div>
-      <button class="search-trigger" data-a="search">${icon('search', 16)}<span>Search</span><kbd>Ctrl K</kbd></button>
-      <nav class="side-tabs" role="tablist"><button role="tab" data-tab="chats">${icon('chats', 16)}Chats<b class="badge" data-badge="chats" hidden></b></button><button role="tab" data-tab="friends">${icon('users', 16)}Friends<b class="badge" data-badge="friends" hidden></b></button></nav>
+      <div class="side-head"><div class="brand"><img src="${assetURL('vela-mark.svg')}" alt=""><strong>Vela</strong></div><div class="side-actions">${iconButton('games', 'Play', 'data-a="games"')}${iconButton('compose', 'New message', 'data-a="compose"')}</div></div>
+      <button class="search-trigger" data-a="search" aria-label="Search">${icon('search', 16)}<span>Search</span><kbd>Ctrl K</kbd></button>
+      <nav class="side-tabs" role="tablist"><button role="tab" data-tab="chats">${icon('chats', 16)}<span>Chats</span><b class="badge" data-badge="chats" hidden></b></button><button role="tab" data-tab="friends">${icon('users', 16)}<span>Friends</span><b class="badge" data-badge="friends" hidden></b></button></nav>
       <div class="conv-list" id="conv-list" role="list"></div>
       <div id="side-call"></div>
       <div class="me-bar" id="me-bar"></div>
+      <nav class="tab-bar" aria-label="Main"><button data-tab="chats">${icon('chats', 23)}<span>Chats</span><b class="badge" data-badge="chats" hidden></b></button><button data-tab="friends">${icon('users', 23)}<span>Friends</span><b class="badge" data-badge="friends" hidden></b></button><button data-a="games">${icon('games', 23)}<span>Play</span></button><button data-a="settings">${icon('profile', 23)}<span>You</span></button></nav>
+      <div class="resizer" data-resize="side" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
     </aside>
     <main class="main" id="main"></main>
-    <aside class="panel" id="panel" hidden></aside>
+    <aside class="panel-wrap" id="panel-wrap" hidden><div class="resizer" data-resize="panel" role="separator" aria-orientation="vertical" aria-label="Resize details" tabindex="0"></div><div class="panel" id="panel"></div></aside>
   </div><div class="drop-zone" hidden><div>${icon('attach', 40)}<strong>Drop to upload</strong><span>Up to 10 files</span></div></div><div class="offline-bar" id="offline-bar" hidden></div>`;
-  $$('.side-tabs [data-tab]').forEach(b => b.onclick = () => {S.view = b.dataset.tab; if (S.view === 'friends') {S.active = null; renderFriends();} else if (!S.active) renderMain(); renderSidebar();});
+  $$('.side-tabs [data-tab],.tab-bar [data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  $$('[data-resize]').forEach(bindResizer);
   root.addEventListener('click', onClick);
   bindGlobalKeys();
   bindDrop();
   addEventListener('online', () => {connectLive(); outbox.flush(); connectionBar();});
   addEventListener('offline', connectionBar);
+}
+
+function showTab(view) {
+  S.view = view;
+  if (view === 'friends') {if (S.active) leaveChat(); renderFriends();} else if (!S.active) renderMain();
+  renderSidebar();
+}
+function leaveChat() {saveDraft(); stopTyping(); S.active = null; S.uploads = []; togglePanel(null, true);}
+function goHome() {leaveChat(); S.view = 'chats'; renderMain(); renderSidebar(); callUI?.update();}
+// Drag to size the sidebar (it folds down to pictures) or the details panel.
+function bindResizer(handle) {
+  const side = handle.dataset.resize === 'side', key = 'vela.next.w.' + handle.dataset.resize, html = document.documentElement;
+  const apply = w => {
+    if (side) {const rail = w < 170; document.body.classList.toggle('rail', rail); w = rail ? 72 : Math.max(220, Math.min(440, w));} else w = Math.max(280, Math.min(560, w));
+    html.style.setProperty(side ? '--side-w' : '--panel-w', w + 'px'); return w;
+  };
+  const saved = +localStorage.getItem(key); if (saved) apply(saved);
+  let drag = null;
+  handle.addEventListener('pointerdown', ev => {ev.preventDefault(); handle.setPointerCapture(ev.pointerId); const box = handle.parentElement; drag = {x: ev.clientX, w: box.offsetWidth, k: box.getBoundingClientRect().width / box.offsetWidth || 1}; document.body.classList.add('resizing');});
+  handle.addEventListener('pointermove', ev => {if (drag) drag.now = apply(drag.w + (ev.clientX - drag.x) / drag.k * (side ? 1 : -1));});
+  const end = () => {if (!drag) return; if (drag.now) localStorage.setItem(key, drag.now); drag = null; document.body.classList.remove('resizing'); callUI?.update();};
+  handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end);
+  handle.addEventListener('dblclick', () => {localStorage.removeItem(key); html.style.removeProperty(side ? '--side-w' : '--panel-w'); if (side) document.body.classList.remove('rail');});
+  handle.addEventListener('keydown', ev => {const d = {ArrowLeft: -20, ArrowRight: 20}[ev.key]; if (d) {ev.preventDefault(); localStorage.setItem(key, apply(handle.parentElement.offsetWidth + d * (side ? 1 : -1)));}});
 }
 
 function onClick(ev) {
@@ -258,15 +275,17 @@ function onClick(ev) {
     if (prof) return showProfile(prof.dataset.profile, prof);
     const media = ev.target.closest('[data-media]');
     if (media) return openMedia(media);
+    const file = ev.target.closest('[data-download]');
+    if (file) return act(() => saveFile(file.dataset.download, file.dataset.name));
     const r = ev.target.closest('[data-react]');
     if (r) return act(() => react(r.dataset.react, r.dataset.emoji));
     return;
   }
   const a = el.dataset.a, id = el.dataset.id;
   const handlers = {
-    'games': () => act(openGames), 'draw': () => act(openDrawing), 'compose': newConversation, 'add-friend': () => {S.view = 'friends'; S.active = null; S.friendTab = 'add'; renderSidebar(); renderFriends();},
-    'search': globalSearch, 'settings': () => settings(), 'status': () => statusMenu(el), 'me': () => meMenu(el),
-    'back': () => {S.active = null; document.body.classList.remove('chat-open'); renderMain(); renderSidebar();},
+    'games': () => act(openGames), 'draw': () => act(openDrawing), 'compose': newConversation, 'add-friend': () => {S.friendTab = 'add'; showTab('friends');},
+    'search': globalSearch, 'settings': () => settings(), 'status': () => status.open(el), 'set-status': () => status.edit(), 'me': () => meMenu(el),
+    'back': goHome,
     'call': () => act(() => callUI.start(S.active, 'voice')), 'video': () => act(() => callUI.start(S.active, 'video')),
     'join-call': () => act(() => callUI.join(active().call)), 'go-call': () => callUI.goToCall(),
     'panel': () => togglePanel(el.dataset.panel), 'close-panel': () => togglePanel(null),
@@ -276,7 +295,7 @@ function onClick(ev) {
     'retry': () => {const m = S.outbox.find(x => x.id === id); if (m) {m.failed = false; m.retryAt = 0; outbox.flush(); renderMessages();}},
     'discard': () => {S.outbox = S.outbox.filter(x => x.id !== id); persistOutbox(); renderMessages();},
     'cancel-reply': () => {S.reply = null; renderReply();}, 'attach': () => attachMenu(el), 'chat-camera': openComposerCamera, 'emoji': () => openPicker(el, {tab: 'emoji', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid}),
-    'gif': () => openPicker(el, {tab: 'gif', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid}), 'remove-upload': () => {S.uploads = S.uploads.filter(u => u.id !== id); renderTray();},
+    'gif': () => openPicker(el, {tab: 'gif', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid}), 'remove-upload': () => {const job = S.uploading.find(u => u.key === id); if (job) {job.removed = true; S.uploading = S.uploading.filter(u => u !== job);} S.uploads = S.uploads.filter(u => (u.key || u.id) !== id); renderTray();},
     'friend-tab': () => {S.friendTab = el.dataset.tab; renderFriends();}, 'message-user': () => act(() => chatWith(id)), 'call-user': () => act(async () => {await chatWith(id); await callUI.start(S.active, 'voice');}),
     'friend-menu': () => friendMenu(el, id), 'accept': () => friendAction(id, 'accept'), 'decline': () => friendAction(id, 'decline'), 'cancel': () => friendAction(id, 'cancel'),
     'unblock': () => act(async () => {await api('/blocks', {method: 'POST', body: {target: id, blocked: false}}); await refresh(); renderFriends();}),
@@ -290,70 +309,56 @@ function onClick(ev) {
 
 // ---------------------------------------------------------------- sidebar
 function renderSidebar() {
-  if (!$('#conv-list')) return;
-  $$('.side-tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === S.view && (S.view === 'chats' || !S.active)));
-  const pending = S.friends.filter(f => f.status === 'pending' && f.requested_by !== S.user.uid).length;
-  const fb = $('[data-badge="friends"]'); fb.hidden = !pending; fb.textContent = pending;
-  const unreadConvs = S.conversations.filter(c => +c.unread && !S.convOptions[c.id]?.muted).length;
-  const cb = $('[data-badge="chats"]'); cb.hidden = !unreadConvs; cb.textContent = unreadConvs;
+  const box = $('#conv-list');
+  if (!box) return;
+  $$('.side-tabs [data-tab],.tab-bar [data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === S.view && (S.view === 'chats' || !S.active)));
+  const badge = (name, n) => $$(`[data-badge="${name}"]`).forEach(b => {b.hidden = !n; if (b.textContent !== String(n)) b.textContent = n;});
+  badge('friends', S.friends.filter(f => f.status === 'pending' && f.requested_by !== S.user.uid).length);
+  badge('chats', S.conversations.filter(c => +c.unread && !S.convOptions[c.id]?.muted).length);
   const pin = c => S.convOptions[c.id]?.pinned ? 1 : 0;
   const list = [...S.conversations].sort((a, b) => pin(b) - pin(a) || (b.updated || 0) - (a.updated || 0));
-  const outgoing = id => S.outbox.filter(m => m.conversation === id).at(-1);
-  $('#conv-list').innerHTML = list.length ? list.map(c => {
-    const opt = S.convOptions[c.id] || {}, unread = +c.unread || 0, last = outgoing(c.id);
-    const typing = [...typingPeople].some(([k]) => k.startsWith(c.id + ':'));
-    const preview = typing ? '<em class="typing-text">typing…</em>' : e(last ? 'You: ' + previewText(last.text, last.attachment) : c.preview || (isGroup(c) ? others(c).length + 1 + ' members' : 'Say hi 👋'));
-    const inCall = c.call && c.call.status !== 'ended';
-    return `<button class="conv ${c.id === S.active ? 'on' : ''} ${unread && !opt.muted ? 'unread' : ''} ${opt.muted ? 'muted' : ''}" data-conv="${e(c.id)}" role="listitem" aria-current="${c.id === S.active}">${convAvatar(c)}<span class="conv-text"><span class="conv-top"><strong>${e(title(c))}</strong>${opt.pinned ? icon('pin', 12) : ''}${opt.muted ? icon('bellOff', 12) : ''}<time>${e(shortTime(c.updated))}</time></span><span class="conv-bottom">${inCall ? `<span class="in-call-tag">${icon('phone', 12)} In call</span>` : `<span class="conv-preview">${preview}</span>`}${unread && !opt.muted ? `<b class="badge">${unread > 99 ? '99+' : unread}</b>` : ''}</span></span></button>`;
-  }).join('') : `<div class="empty small">${icon('chats', 28)}<p>No conversations yet</p><button class="btn primary small" data-a="compose">Start a chat</button></div>`;
-  renderEmoji($('#conv-list'));
+  patchList(box, list.length ? list.map(c => ({key: c.id, html: conversationHTML(c)})) : [{key: 'empty', html: `<div class="empty small">${icon('chats', 28)}<p>No conversations yet</p><button class="btn primary small" data-a="compose">Start a chat</button></div>`}], {onNew: renderEmoji});
   renderMe();
 }
+function conversationHTML(c) {
+  const opt = S.convOptions[c.id] || {}, unread = opt.muted ? 0 : +c.unread || 0, last = S.outbox.filter(m => m.conversation === c.id).at(-1);
+  const typing = [...typingPeople.keys()].some(k => k.startsWith(c.id + ':')), inCall = c.call && c.call.status !== 'ended';
+  const preview = typing ? '<em class="typing-text">typing…</em>' : e(last ? 'You: ' + previewText(last.text, last.attachment) : c.preview || (isGroup(c) ? others(c).length + 1 + ' members' : 'Say hi 👋'));
+  return `<button class="conv ${c.id === S.active ? 'on' : ''} ${unread ? 'unread' : ''} ${opt.muted ? 'muted' : ''}" data-conv="${e(c.id)}" aria-current="${c.id === S.active}" title="${e(title(c))}">${convAvatar(c)}<span class="conv-text"><span class="conv-top"><strong>${e(title(c))}</strong>${opt.pinned ? icon('pin', 12) : ''}${opt.muted ? icon('bellOff', 12) : ''}<time>${e(shortTime(c.updated))}</time></span><span class="conv-bottom">${inCall ? `<span class="in-call-tag">${icon('phone', 12)} In call</span>` : `<span class="conv-preview">${preview}</span>`}${unread ? `<b class="badge">${unread > 99 ? '99+' : unread}</b>` : ''}</span></span></button>`;
+}
 function renderMe() {
-  const u = S.user;
-  $('#me-bar').innerHTML = `<button class="me" data-a="me" aria-label="Your account">${avatar(u, 'sm')}<span><strong>${e(u.name)}</strong><small>${e(presenceLabel({...u, last_seen: Date.now()}))}</small></span></button><div class="me-actions">${iconButton(S.prefs.muted ? 'micOff' : 'mic', S.prefs.muted ? 'Unmute' : 'Mute', `data-a="mute-call" class="icon-btn ${S.prefs.muted ? 'off' : ''}"`, 18)}${iconButton('settings', 'Settings', 'data-a="settings"', 18)}</div>`;
+  const bar = $('#me-bar'), u = S.user, custom = status?.text() || '';
+  if (bar && setHTML(bar, `<button class="me" data-a="me" aria-label="Your account and status">${avatar({...u, last_seen: Date.now()}, 'sm')}<span><strong>${e(u.name)}</strong><small>${custom ? e(custom) : u.status === 'invisible' ? 'Invisible' : e(presenceLabel({...u, last_seen: Date.now()}))}</small></span></button><div class="me-actions">${iconButton('emoji', custom ? 'Change status' : 'Set a status', 'data-a="set-status"', 18)}${iconButton('settings', 'Settings', 'data-a="settings"', 18)}</div>`)) renderEmoji(bar);
 }
+// Only shown while the call itself is out of sight.
 function renderSideCall() {
-  const box = $('#side-call');
+  const box = $('#side-call'), info = engine?.info;
   if (!box) return;
-  const info = engine?.info;
-  if (!info) {box.innerHTML = ''; delete box.dataset.call; return;}
-  if (box.dataset.call !== info.id) {
-    box.dataset.call = info.id;
-    box.innerHTML = `<div class="side-call"><button class="sc-info" data-a="go-call"><span class="live-dot"></span><span><strong></strong><small></small></span></button><div class="sc-actions">${iconButton('mic', 'Mute', 'data-a="mute-call" data-sc="mute"', 18)}${iconButton('headphones', 'Deafen', 'data-a="deafen-call" data-sc="deafen"', 18)}${iconButton('hangup', 'Leave call', 'data-a="leave-call" class="icon-btn danger"', 18)}</div></div>`;
-  }
-  const c = conversation(info.conversation);
-  const set = (sel, text) => {const n = box.querySelector(sel); if (n && n.textContent !== text) n.textContent = text;};
-  set('strong', engine.status === 'Connected' ? 'Connected' : engine.status || 'Connecting');
-  if (!box.querySelector('small').textContent) set('small', title(c));
-  const flip = (sel, on, ic, label) => {const b = box.querySelector(sel); if (b.dataset.on !== String(on)) {b.dataset.on = on; b.innerHTML = icon(ic, 18); b.classList.toggle('off', on); b.setAttribute('aria-label', label); b.dataset.tip = label;}};
-  flip('[data-sc="mute"]', engine.muted, engine.muted ? 'micOff' : 'mic', engine.muted ? 'Unmute' : 'Mute');
-  flip('[data-sc="deafen"]', engine.deafened, engine.deafened ? 'deafen' : 'headphones', engine.deafened ? 'Undeafen' : 'Deafen');
-  const mb = $('#me-bar [data-a="mute-call"]'); if (mb && mb.dataset.on !== String(engine.muted)) {mb.dataset.on = engine.muted; mb.innerHTML = icon(engine.muted ? 'micOff' : 'mic', 18); mb.classList.toggle('off', engine.muted);}
-}
-function statusMenu(anchor) {
-  const set = status => act(async () => {S.user = (await api('/me', {method: 'PUT', body: {status}})).user; renderMe();});
-  menu(anchor, [{header: 'Status'}, ...[['online', 'Online', 'dot'], ['idle', 'Away', 'idle'], ['dnd', 'Do not disturb', 'dnd', 'Mutes notifications and calls'], ['invisible', 'Invisible', 'invisible', 'Appear offline']].map(([v, l, ic, hint]) => ({label: l, icon: ic, hint, active: (S.user.status || 'online') === v, run: () => set(v)}))]);
+  setHTML(box, info && S.active !== info.conversation ? `<div class="side-call"><button class="sc-info" data-a="go-call"><span class="live-dot"></span><span><strong>${e(title(conversation(info.conversation)))}</strong><small></small></span></button>${iconButton('hangup', 'Leave call', 'data-a="leave-call" class="danger"', 18)}</div>` : '');
 }
 function meMenu(anchor) {
-  menu(anchor, [{html: `<div class="menu-profile">${avatar(S.user, 'lg')}<div><strong>${e(S.user.name)}</strong><small>@${e(S.user.handle)}</small></div></div>`}, 'sep', {label: 'Set status', icon: 'dot', run: () => statusMenu(anchor)}, {label: 'Edit profile', icon: 'profile', run: () => settings('profile')}, {label: 'Saved messages', icon: 'bookmark', run: savedMessages}, {label: 'Uploads', icon: 'download', run: () => queue.open()}, ...(!pwa.standalone() ? [{label: 'Install app', icon: 'phoneDevice', run: () => pwa.canInstall() ? act(() => pwa.install()) : settings('app')}] : []), 'sep', {label: 'Settings', icon: 'settings', run: () => settings()}, {label: 'Log out', icon: 'logout', danger: true, run: logout}], {});
+  const el = menu(anchor, [{html: `<button class="menu-profile" data-edit-profile>${avatar({...S.user, last_seen: Date.now()}, 'lg')}<div><strong>${e(S.user.name)}</strong><small>@${e(S.user.handle)}</small></div>${icon('edit', 16)}</button>`}, 'sep', ...status.items(anchor), 'sep', {label: 'Saved messages', icon: 'bookmark', run: savedMessages}, {label: 'Uploads', icon: 'attach', run: () => queue.open()}, ...(!pwa.standalone() ? [{label: 'Install app', icon: 'phoneDevice', run: () => pwa.canInstall() ? act(() => pwa.install()) : settings('app')}] : []), {label: 'Settings', icon: 'settings', run: () => settings()}, {label: 'Log out', icon: 'logout', danger: true, run: async () => {if (await confirmDialog('Log out?', 'You can sign back in anytime.', {confirm: 'Log out', danger: true})) logout();}}], {above: true});
+  el.querySelector('[data-edit-profile]').onclick = () => {closeMenu(); settings('profile');};
+  renderEmoji(el);
 }
-function settings(page) {return openSettings({S, api, savePrefs, refresh, logout, pwa, engine, user, options: () => S.options}, page);}
+function settings(page) {return openSettings({S, api, savePrefs, refresh, logout, pwa, engine, user, status, options: () => S.options}, page);}
 
 // ---------------------------------------------------------------- main views
 function renderMain() {
   const main = $('#main');
   if (!main) return;
   document.body.classList.toggle('chat-open', !!S.active);
+  document.body.classList.remove('friends-open');
+  forgetHTML(main);
   if (S.view === 'friends' && !S.active) return renderFriends();
   if (!S.active) {
-    main.innerHTML = `<div class="empty-main"><div class="empty-art">${icon('chats', 44, 1.6)}</div><h2>Your messages</h2><p class="muted">Pick a conversation or start a new one. Calls, screen sharing and watching together all happen right inside the chat.</p><div class="empty-actions"><button class="btn primary" data-a="compose">${icon('compose', 18)} New message</button><button class="btn ghost" data-a="add-friend">${icon('addUser', 18)} Add a friend</button></div></div>`;
+    main.innerHTML = `<div class="empty-main"><div class="empty-art">${icon('chats', 44, 1.6)}</div><h2>Your messages</h2><p class="muted">Pick a conversation or start a new one.</p><div class="empty-actions"><button class="btn primary" data-a="compose">${icon('compose', 18)} New message</button><button class="btn ghost" data-a="add-friend">${icon('addUser', 18)} Add a friend</button></div><div class="tips">${[['set-status', 'emoji', 'Set a status', 'Let friends know what you’re up to'], ['games', 'games', 'Play something', 'Alone, or with a friend'], ['settings', 'palette', 'Make it yours', 'Themes, size and layout']].map(([a, ic, t, sub]) => `<button data-a="${a}">${icon(ic, 20)}<span><strong>${t}</strong><small>${sub}</small></span></button>`).join('')}</div></div>`;
     togglePanel(null, true);
     placeStage();
     return;
   }
   const c = active();
-  main.innerHTML = `<header class="chat-head" id="chat-head"></header><div class="call-slot" id="call-slot"></div><div class="thread-wrap"><div class="thread" id="thread" tabindex="-1" aria-label="Messages" role="log"><div class="thread-inner"><button class="load-older" data-a="older" hidden>Load earlier messages</button><div class="thread-intro"></div><div id="messages"></div></div></div><button class="jump-latest" data-a="latest" hidden>${icon('arrowDown', 16)}<span>Jump to latest</span></button></div><div class="typing" id="typing" aria-live="polite"></div>${c.communicationBlocked ? `<div class="blocked-note">${icon('lock', 16)} You can’t message this person.</div>` : composerHTML()}`;
+  main.innerHTML = `<div class="call-slot" id="call-slot"></div><header class="chat-head" id="chat-head"></header><div class="thread-wrap"><div class="thread" id="thread" tabindex="-1" aria-label="Messages" role="log"><div class="thread-inner"><button class="load-older" data-a="older" hidden>Load earlier messages</button><div class="thread-intro" hidden></div><div class="thread-wait" hidden>${'<i></i>'.repeat(6)}</div><div id="messages"></div></div></div><button class="jump-latest" data-a="latest" hidden>${icon('arrowDown', 16)}<span>Jump to latest</span></button></div><div class="typing" id="typing" aria-live="polite"></div>${c.communicationBlocked ? `<div class="blocked-note">${icon('lock', 16)} You can’t message this person.</div>` : composerHTML()}`;
   renderHead();
   $('.thread-intro').innerHTML = `<div class="intro">${isGroup(c) ? convAvatar(c, 'xl') : avatar(other(c), 'xl', {presence: false})}<h2>${e(title(c))}</h2><p class="muted">${isGroup(c) ? `This is the start of the group with ${e(others(c).map(m => m.name).join(', '))}.` : `This is the beginning of your conversation with ${e(other(c).name)}.`}</p></div>`;
   bindComposer();
@@ -365,16 +370,18 @@ function renderHead() {
   const c = active(), head = $('#chat-head');
   if (!c || !head) return;
   const typing = [...typingPeople.keys()].filter(k => k.startsWith(c.id + ':')).map(k => user(k.split(':')[1]).name);
-  const sub = typing.length ? `<span class="typing-text">${e(typing.join(', '))} ${typing.length > 1 ? 'are' : 'is'} typing…</span>` : isGroup(c) ? `${others(c).length + 1} members · ${others(c).filter(online).length} online` : presenceLabel(other(c));
-  const inCall = c.call && c.call.status !== 'ended', mine = engine?.info?.conversation === c.id;
-  head.innerHTML = `<button class="icon-btn back" data-a="back" aria-label="Back">${icon('back', 22)}</button><button class="head-id" data-a="panel" data-panel="info">${convAvatar(c)}<span><strong>${e(title(c))}</strong><small>${sub}</small></span></button><div class="head-actions">${inCall && !mine ? `<button class="btn success small" data-a="join-call">${icon('phone', 16)} Join call</button>` : ''}${iconButton('phone', 'Voice call', 'data-a="call"')}${iconButton('video', 'Video call', 'data-a="video"')}<span class="divider"></span>${iconButton('search', 'Search in conversation', `data-a="panel" data-panel="search" class="icon-btn ${S.panel === 'search' ? 'on' : ''}"`)}${iconButton('pin', 'Pinned messages', `data-a="panel" data-panel="pins" class="icon-btn ${S.panel === 'pins' ? 'on' : ''} hide-sm"`)}${iconButton('image', 'Photos & files', `data-a="panel" data-panel="media" class="icon-btn ${S.panel === 'media' ? 'on' : ''} hide-sm"`)}${iconButton('info', 'Details', `data-a="panel" data-panel="info" class="icon-btn ${S.panel === 'info' ? 'on' : ''}"`)}</div>`;
+  const sub = typing.length ? `<span class="typing-text">${e(typing.join(', '))} ${typing.length > 1 ? 'are' : 'is'} typing…</span>` : isGroup(c) ? `${others(c).length + 1} members · ${others(c).filter(online).length} online` : e(presenceLabel(other(c)) + (other(c).custom_status ? ' · ' + other(c).custom_status : ''));
+  const live = c.call && c.call.status !== 'ended', mine = engine?.info?.conversation === c.id;
+  const calls = mine ? '' : live && !c.communicationBlocked ? `<button class="btn success small" data-a="join-call">${icon('phone', 16)} Join call</button>` : iconButton('phone', 'Voice call', 'data-a="call"') + iconButton('video', 'Video call', 'data-a="video"');
+  const tool = (name, label, ic, cls = '') => iconButton(ic, label, `data-a="panel" data-panel="${name}" class="icon-btn ${S.panel === name ? 'on' : ''} ${cls}"`);
+  if (setHTML(head, `<button class="icon-btn back" data-a="back" aria-label="Back">${icon('back', 24)}</button><button class="head-id" data-a="panel" data-panel="info">${convAvatar(c)}<span><strong>${e(title(c))}</strong><small>${sub}</small></span></button><div class="head-actions">${calls}${tool('media', 'Photos & files', 'image', 'hide-sm')}${tool('pins', 'Pinned messages', 'pin', 'hide-sm')}${tool('search', 'Search', 'search')}</div>`)) renderEmoji(head);
 }
 function placeStage(rerender = true) {
   if (!callUI) return;
-  const slot = $('#call-slot'), info = engine.info;
-  if (info && S.active === info.conversation && slot) {if (callUI.stage.parentElement !== slot && !callUI.stage.classList.contains('in-pip')) slot.append(callUI.stage);}
-  else if (callUI.stage.parentElement && !callUI.stage.classList.contains('in-pip') && !document.body.contains($('.pip-placeholder'))) callUI.stage.remove();
-  document.body.classList.toggle('stage-here', !!(info && S.active === info.conversation));
+  const slot = $('#call-slot'), info = engine.info, stage = callUI.stage;
+  if (info && S.active === info.conversation && slot) {if (stage.parentElement !== slot) slot.append(stage);}
+  else if (stage.parentElement) stage.remove();
+  callUI.applyPlacement();
   if (info && rerender) callUI.update();
 }
 
@@ -387,14 +394,15 @@ async function openChat(cid) {
     S.active = cid; S.view = 'chats'; S.reply = null; S.editing = null; S.uploads = []; S.detached = false; S.highlight = null;
     const cached = cache.get(cid);
     S.messages = cached?.messages || [];
-    S.more = !!cached?.more;
+    S.more = !!cached?.more; S.loaded = !!cached;
     localStorage.setItem('vela.next.last.' + S.user.uid, cid);
     const url = new URL(location.href); url.searchParams.delete('message'); url.searchParams.set('c', cid); history.replaceState(null, '', url);
     renderMain();
-    if (cached) renderMessages({toBottom: true});
+    renderMessages({toBottom: true});
   }
   renderSidebar();
-  if (!mobile()) $('#composer')?.focus({preventScroll: true});
+  if (!mobile() && matchMedia('(hover: hover)').matches) $('#composer')?.focus({preventScroll: true});
+  callUI.update();
   const loading = loadMessages();
   markRead(cid);
   await loading;
@@ -428,60 +436,28 @@ async function loadMessages(older = false) {
       S.more = r.more;
       renderMessages({keepAnchor: true});
     } else {
-      S.messages = r.messages;
-      S.more = r.more;
+      // Keep older pages that are already loaded; replace only if there is a gap.
+      const from = r.messages[0], overlap = !S.detached && from && S.messages.some(m => m.id === from.id) ? S.messages.filter(m => m.created < from.created && !r.messages.some(x => x.id === m.id)) : [];
+      for (const m of r.messages) keepLocalMedia(m.attachment, S.messages.find(x => x.id === m.id)?.attachment);
+      S.messages = [...overlap, ...r.messages];
+      if (!overlap.length) S.more = r.more;
+      S.loaded = true;
       const wasDetached = S.detached;
       S.detached = false;
       cache.set(cid, {messages: S.messages, more: S.more});
       renderMessages({toBottom: wasDetached || undefined});
     }
   } catch (error) {
-    if (cid === S.active) toast('Couldn’t load messages: ' + error.message, {tone: 'error'});
+    if (cid === S.active && !S.loaded) toast('Couldn’t load messages: ' + error.message, {tone: 'error', action: {label: 'Retry', run: () => loadMessages(older)}});
   }
 }
 async function hydrate(messages) {
   const ids = [...new Set(messages.flatMap(m => customEmojiIds(m.text || '').concat(m.attachment?.expressionId ? [m.attachment.expressionId] : [])))].filter(id => !expressionURL(id));
   for (let i = 0; i < ids.length; i += 100) setExpressionLinks((await api('/expression-links', {method: 'POST', body: {ids: ids.slice(i, i + 100)}}).catch(() => ({}))).links);
   for (const m of messages) if (m.attachment?.expressionId) m.attachment.url = expressionURL(m.attachment.expressionId) || m.attachment.url;
-  const files = messages.flatMap(m => m.attachment?.kind === 'files' ? m.attachment.files : [m.attachment]).filter(a => a && !a.kind && !a.url);
-  for (let i = 0; i < files.length; i += 50) {
-    const batch = files.slice(i, i + 50);
-    const data = await api('/file-links', {method: 'POST', body: {ids: batch.map(a => a.id)}}).catch(() => ({links: {}}));
-    for (const a of batch) a.url = data.links?.[a.id];
-  }
 }
 
 // ---------------------------------------------------------------- render messages
-function attachmentsOf(a) {return !a ? [] : a.kind === 'files' ? a.files : [a];}
-function mediaHTML(m) {
-  const list = attachmentsOf(m.attachment);
-  if (!list.length) return '';
-  const media = list.filter(a => !a.kind && (a.type?.startsWith('image/') || a.type?.startsWith('video/')));
-  const special = list.filter(a => a.kind);
-  const other = list.filter(a => !a.kind && !media.includes(a));
-  let html = '';
-  for (const a of special) {
-    if (a.kind === 'gif' || a.kind === 'sticker' || a.kind === 'emoji') html += `<button class="media-single gif" data-media data-src="${e(safeURL(a.url) || '')}" data-name="${e(a.name || 'GIF')}"><img src="${e(safeURL(a.url) || '')}" alt="${e(a.name || '')}" loading="lazy" referrerpolicy="no-referrer"></button>`;
-    else html += `<div class="file-card">${icon('sparkles', 22)}<span><strong>Vela bot</strong><small>${e(a.title || a.name || 'Bot message')}</small></span></div>`;
-  }
-  if (media.length) {
-    const shown = media.slice(0, 5), extra = media.length - shown.length;
-    html += `<div class="media-grid n${Math.min(shown.length, 5)}">${shown.map((a, i) => {
-      const src = a.url || '';
-      const video = a.type.startsWith('video/');
-      const more = i === shown.length - 1 && extra > 0 ? `<span class="more-overlay">+${extra}</span>` : '';
-      const ratio = media.length === 1 && a.width && a.height ? ` style="aspect-ratio:${a.width}/${a.height}"` : '';
-      if (video && media.length === 1) return `<div class="media-cell video-cell"${ratio}><video src="${e(src)}" ${a.poster ? `poster="${e(a.poster)}"` : ''} controls playsinline preload="${a.poster ? 'none' : 'metadata'}"></video><button class="media-expand icon-btn" data-media data-video="1" data-src="${e(src)}" data-name="${e(a.name)}" aria-label="Open video">${icon('expand', 16)}</button></div>`;
-      return `<button class="media-cell" data-media ${video ? 'data-video="1"' : ''} data-src="${e(src)}" data-name="${e(a.name)}" aria-label="Open ${e(a.name)}"${ratio}>${video ? (a.poster ? `<img src="${e(a.poster)}" alt="">` : `<video src="${e(src)}#t=0.5" preload="metadata" muted></video>`) + `<span class="play-badge">${icon('play', 18)}</span>` : src ? `<img src="${e(src)}" alt="${e(a.name)}" loading="lazy" draggable="false">` : `<span class="media-loading"></span>`}${more}</button>`;
-    }).join('')}${extra > 0 ? media.slice(5).map(a => `<span hidden data-media data-src="${e(a.url || '')}" data-name="${e(a.name)}" ${a.type.startsWith('video/') ? 'data-video="1"' : ''}></span>`).join('') : ''}</div>`;
-  }
-  for (const a of other) {
-    const src = a.url || '';
-    if (a.type?.startsWith('audio/')) html += `<div class="audio-card">${icon('audio', 20)}<audio src="${e(src)}" controls preload="none"></audio></div>`;
-    else html += `<a class="file-card" href="${e(src)}" download="${e(a.name)}" target="_blank" rel="noopener"><span class="file-icon">${icon(a.type === 'application/pdf' ? 'doc' : 'file', 22)}</span><span><strong>${e(a.name)}</strong><small>${bytes(a.size || 0)} · ${e((a.name.split('.').pop() || 'file').toUpperCase())}</small></span>${icon('download', 18)}</a>`;
-  }
-  return html;
-}
 function reactionsHTML(m) {
   const groups = new Map();
   for (const r of m.reactions || []) {if (!groups.has(r.emoji)) groups.set(r.emoji, []); groups.get(r.emoji).push(r.uid);}
@@ -505,11 +481,11 @@ function messageHTMLFor(m, prev, next, byId, c) {
       ${showName || (left && first) ? `<div class="msg-name"><button data-profile="${e(m.sender)}">${e(sender.name)}</button><time title="${e(new Date(m.created).toLocaleString())}">${time(m.created)}</time></div>` : ''}
       ${reply || m.reply_to ? `<button class="reply-quote" data-a="jump" data-id="${e(m.reply_to)}">${icon('reply', 13)}<b>${e(reply ? user(reply.sender).name : 'Original message')}</b><span>${e(reply ? previewText(reply.text, reply.attachment) || 'Attachment' : 'Tap to view')}</span></button>` : ''}
       ${edit ? `<form class="edit-box" data-edit="${e(m.id)}"><textarea rows="1" maxlength="4000">${e(m.text)}</textarea><div class="edit-help">Esc to <button type="button" class="link" data-edit-cancel>cancel</button> · Enter to <button class="link">save</button></div></form>` : text ? `<div class="bubble"><div class="message-text">${text}</div>${m.pinned ? `<span class="pin-flag" title="Pinned">${icon('pin', 11)}</span>` : ''}</div>` : ''}
-      ${m.deleted ? '' : mediaHTML(m)}
+      ${!m.deleted && m.attachment ? '<div class="msg-media" data-slot="media"></div>' : ''}
       ${reactionsHTML(m)}
       <div class="msg-meta">${m.edited && !m.deleted ? '<span>Edited</span>' : ''}${status === 'failed' ? `<span class="fail">${icon('alert', 13)} Not sent · <button class="link" data-a="retry" data-id="${e(m.id)}">Retry</button> · <button class="link" data-a="discard" data-id="${e(m.id)}">Delete</button></span>` : status === 'pending' ? `<span>${navigator.onLine ? 'Sending…' : 'Waiting for connection'}</span>` : ''}</div>
     </div>
-    ${m.deleted || status ? '' : `<div class="msg-tools" role="toolbar" aria-label="Message actions">${QUICK.slice(0, 3).map(x => `<button class="quick" data-react="${e(m.id)}" data-emoji="${x}" aria-label="React ${x}">${x}</button>`).join('')}${iconButton('react', 'Add reaction', `data-a="react-menu" data-id="${e(m.id)}"`, 17)}${iconButton('reply', 'Reply', `data-a="reply" data-id="${e(m.id)}"`, 17)}${mine && m.text ? iconButton('edit', 'Edit', `data-a="edit" data-id="${e(m.id)}"`, 17) : ''}${iconButton('more', 'More', `data-a="msg-menu" data-id="${e(m.id)}"`, 17)}</div>`}
+    ${m.deleted || status ? '' : `<div class="msg-tools" role="toolbar" aria-label="Message actions">${(S.prefs.quickReactions === false ? [] : QUICK.slice(0, 3)).map(x => `<button class="quick" data-react="${e(m.id)}" data-emoji="${x}" aria-label="React ${x}">${x}</button>`).join('')}${iconButton('react', 'Add reaction', `data-a="react-menu" data-id="${e(m.id)}"`, 17)}${iconButton('reply', 'Reply', `data-a="reply" data-id="${e(m.id)}"`, 17)}${mine && m.text ? iconButton('edit', 'Edit', `data-a="edit" data-id="${e(m.id)}"`, 17) : ''}${iconButton('more', 'More', `data-a="msg-menu" data-id="${e(m.id)}"`, 17)}</div>`}
   </article>`;
 }
 function renderMessages({toBottom, keepAnchor} = {}) {
@@ -521,41 +497,34 @@ function renderMessages({toBottom, keepAnchor} = {}) {
   const pending = S.outbox.filter(m => m.conversation === S.active && !S.messages.some(x => x.id === m.id));
   const all = [...S.messages, ...pending];
   const byId = new Map(all.map(m => [m.id, m]));
-  let day = '', html = '';
-  const firstUnread = c && c._unreadFrom ? all.find(m => m.created > c._unreadFrom && m.sender !== S.user.uid)?.id : null;
+  const items = []; let day = '';
   all.forEach((m, i) => {
     const d = dayLabel(m.created);
-    if (d !== day) {html += `<div class="day-sep"><span>${e(d)}</span></div>`; day = d;}
-    if (m.id === firstUnread) html += '<div class="unread-sep"><span>New</span></div>';
-    html += messageHTMLFor(m, all[i - 1], all[i + 1], byId, c);
+    if (d !== day) {items.push({key: 'day:' + d, html: `<div class="day-sep"><span>${e(d)}</span></div>`}); day = d;}
+    items.push({key: m.id, html: messageHTMLFor(m, all[i - 1], all[i + 1], byId, c), ...(!m.deleted && m.attachment ? {slots: {media: mediaHTML(m.attachment)}} : {})});
   });
-  box.innerHTML = html;
-  renderEmoji(box);
+  patchList(box, items, {onNew: node => {renderEmoji(node); watchMedia(node); const form = node.querySelector?.('.edit-box'); if (form) bindEditBox(form);}});
   $('.load-older').hidden = !S.more;
-  $('.thread-intro').hidden = S.more;
+  $('.thread-intro').hidden = S.more || !S.loaded;
+  $('.thread-wait').hidden = S.loaded || !!all.length;
   renderReceipts();
-  bindEditBox();
   if (anchor) scroller.scrollTop = scroller.scrollHeight - anchor.h + anchor.t;
   else if (S.highlight) box.querySelector(`[data-id="${CSS.escape(S.highlight)}"]`)?.scrollIntoView({block: 'center'});
   else if (toBottom !== false && (toBottom || atBottom || !S.messages.length)) scroller.scrollTop = scroller.scrollHeight;
-  // Images load after layout; keep the thread pinned to the bottom while they do.
-  if (!anchor && !S.highlight && (toBottom || atBottom)) box.querySelectorAll('img').forEach(img => !img.complete && img.addEventListener('load', () => {if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 400) scroller.scrollTop = scroller.scrollHeight;}, {once: true}));
   syncJump();
-  if (S.panel === 'media') renderPanel();
 }
 function renderReceipts() {
-  $$('.receipt').forEach(x => x.remove());
-  const c = active();
-  if (!c) return;
-  const mine = [...S.messages].reverse().find(m => m.sender === S.user.uid && !m.deleted);
-  if (!mine || S.outbox.some(m => m.conversation === c.id)) return;
-  const node = $(`#messages [data-id="${CSS.escape(mine.id)}"] .msg-meta`);
+  const c = active(), old = $$('.receipt');
+  const mine = c && [...S.messages].reverse().find(m => m.sender === S.user.uid && !m.deleted);
+  const node = mine && !S.outbox.some(m => m.conversation === c.id) && $(`#messages [data-id="${CSS.escape(mine.id)}"] .msg-meta`);
+  const readers = node ? others(c).filter(p => p.last_read >= mine.created) : [];
+  const html = !node ? '' : readers.length ? icon('read', 13) + (isGroup(c) ? `Seen by ${e(readers.map(p => p.name.split(' ')[0]).join(', '))}` : 'Seen') : icon('check', 13) + 'Delivered';
+  for (const x of old) if (!node || x.parentElement !== node) x.remove();
   if (!node) return;
-  const readers = others(c).filter(p => p.last_read >= mine.created);
-  const r = document.createElement('span');
+  let r = node.querySelector('.receipt');
+  if (!r) {r = document.createElement('span'); node.append(r);}
   r.className = 'receipt' + (readers.length ? ' read' : '');
-  r.innerHTML = readers.length ? icon('read', 13) + (isGroup(c) ? `Seen by ${e(readers.map(p => p.name.split(' ')[0]).join(', '))}` : 'Seen') : icon('check', 13) + 'Delivered';
-  node.append(r);
+  setHTML(r, html);
 }
 function bindThread() {
   const scroller = $('#thread');
@@ -581,17 +550,15 @@ function syncJump() {
   j.querySelector('span').textContent = S.detached ? 'Jump to present' : 'Jump to latest';
 }
 function scrollLatest(smooth) {const s = $('#thread'); if (s) s.scrollTo({top: s.scrollHeight, behavior: smooth && S.prefs.reduced !== true ? 'smooth' : 'auto'});}
+function viewMedia(items, index) {lightbox(items, index, {resolve: sourceFor, thumb: it => it.fid ? thumbFor(it.fid) : it.src, save: it => it.fid ? act(() => saveFile(it.fid, it.name)) : open(it.src, '_blank', 'noopener')});}
 function openMedia(el) {
-  const all = $$('#messages [data-media], #panel [data-media]').filter(x => x.dataset.src);
-  const thread = all.filter(x => x.closest('#messages')), pool = el.closest('#panel') ? all.filter(x => x.closest('#panel')) : thread;
-  const items = pool.map(x => {const msg = x.closest('.msg'), m = msg && S.messages.find(y => y.id === msg.dataset.id); return {src: x.dataset.src, name: x.dataset.name, video: !!x.dataset.video, sender: m ? user(m.sender).name : '', when: m ? dayLabel(m.created) + ' ' + time(m.created) : ''};});
-  const seen = new Set(), unique = items.filter(x => !seen.has(x.src) && seen.add(x.src));
-  lightbox(unique, Math.max(0, unique.findIndex(x => x.src === el.dataset.src)));
+  const items = $$('#messages [data-media]').map(x => {const m = findMsg(x.closest('.msg')?.dataset.id); return {el: x, fid: x.dataset.file, src: x.dataset.src, name: x.dataset.name, video: !!x.dataset.video, sender: m ? user(m.sender).name : '', when: m ? dayLabel(m.created) + ' ' + time(m.created) : ''};}).filter(x => x.fid || x.src);
+  viewMedia(items, Math.max(0, items.findIndex(x => x.el === el)));
 }
 
 // ---------------------------------------------------------------- composer
 function composerHTML() {
-  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray"></div><div class="composer-row">${iconButton('plus', 'Attach files', 'data-a="attach" class="icon-btn attach-btn"')}${iconButton('camera', 'Open camera', 'data-a="chat-camera" class="icon-btn camera-btn"', 20)}<div class="v-create">${iconButton('brush','Draw','data-a="draw"',19)}${iconButton('games','Play a game','data-a="games"',20)}</div><div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message"></textarea><div class="input-tools"><button type="button" class="icon-btn" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 20)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
+  return `<form class="composer" id="composer-form" autocomplete="off"><div id="reply-bar"></div><div class="tray" id="tray" hidden></div><div class="composer-row">${iconButton('plus', 'Add files and more', 'data-a="attach" class="attach-btn"', 22)}<div class="input-wrap"><textarea id="composer" rows="1" maxlength="4000" placeholder="Message ${e(title(active()))}" aria-label="Message" enterkeyhint="send"></textarea><div class="input-tools">${iconButton('camera', 'Camera', 'data-a="chat-camera"', 20)}${iconButton('brush', 'Draw', 'data-a="draw" class="hide-phone"', 19)}<button type="button" class="icon-btn hide-phone" aria-label="GIFs" data-tip="GIFs" data-a="gif" data-picker-toggle><span class="gif-label">GIF</span></button>${iconButton('emoji', 'Emoji', 'data-a="emoji" data-picker-toggle', 20)}</div></div><button class="send" type="submit" aria-label="Send" data-tip="Send">${icon('send', 19)}</button></div><input type="file" id="file-input" multiple hidden></form>`;
 }
 function bindComposer() {
   const input = $('#composer'), form = $('#composer-form');
@@ -601,7 +568,7 @@ function bindComposer() {
   grow();
   input.addEventListener('input', () => {grow(); pulseTyping(); clearTimeout(input._d); input._d = setTimeout(saveDraft, 400);});
   input.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !(mobile() && 'ontouchstart' in window)) {ev.preventDefault(); form.requestSubmit();}
+    if (ev.key === 'Enter' && !ev.isComposing && (S.prefs.enterSends === false ? ev.ctrlKey || ev.metaKey : !ev.shiftKey && matchMedia('(hover: hover)').matches)) {ev.preventDefault(); form.requestSubmit();}
     if (ev.key === 'ArrowUp' && !input.value) {const last = [...S.messages].reverse().find(m => m.sender === S.user.uid && m.text && !m.deleted); if (last) {ev.preventDefault(); startEdit(last.id);}}
     if (ev.key === 'Escape') {if (S.reply) {S.reply = null; renderReply();}}
   });
@@ -641,27 +608,35 @@ function attachToChat(cid,file) {
 async function openDrawing(){
   const cid=S.active;
   if(!active() || active().communicationBlocked)return;
-  const {openPaper}=await import('./studio/paper.js');
+  const {openPaper}=await import('./drawing/paper.js');
   if(S.active===cid&&active()&&!active().communicationBlocked)openPaper(file=>attachToChat(cid,file));
 }
-function gameContext(){return {api,S,user,friendId:active()?.kind==='direct'?other(active()).uid:''};}
+function gameContext() {return {api, S, user, tones, savePrefs, inCall: () => !!engine?.info, startInCall: id => {callUI.goToCall(); activities.start(id);}, friendId: active()?.kind === 'direct' ? other(active()).uid : ''};}
 async function openGames(){
   const {openArcade}=await import('./studio/arcade.js');
   if(S.user)openArcade(gameContext());
 }
 function attachMenu(anchor) {
-  menu(anchor, [{label:'Draw',icon:'brush',run:()=>act(openDrawing)}, {label:'Play a game',icon:'games',run:()=>act(openGames)}, 'sep', {label: 'Upload a file', icon: 'attach', hint: 'Up to 10 files', run: () => $('#file-input').click()}, {label: 'Camera', icon: 'camera', run: openComposerCamera}, {label: 'Photo or video', icon: 'image', run: () => {const f = $('#file-input'); f.accept = 'image/*,video/*'; f.click(); setTimeout(() => f.accept = '', 1000);}}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="gif"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif,owner:S.user.uid})}, 'sep', {label: 'Upload manager', icon: 'download', run: () => queue.open()}]);
+  const pick = accept => {const f = $('#file-input'); f.accept = accept; f.click(); setTimeout(() => f.accept = '', 1000);};
+  menu(anchor, [{label: 'Photo or video', icon: 'image', run: () => pick('image/*,video/*')}, {label: 'File', icon: 'attach', hint: 'Up to 512 MB', run: () => pick('')}, {label: 'Camera', icon: 'camera', run: openComposerCamera}, {label: 'Draw', icon: 'brush', run: () => act(openDrawing)}, {label: 'GIF', icon: 'gif', run: () => openPicker($('[data-a="emoji"]'), {tab: 'gif', api, onEmoji: insertText, onGif: sendGif, owner: S.user.uid})}, {label: 'Play a game', icon: 'games', run: () => act(openGames)}, 'sep', {label: 'Uploads', icon: 'clock', run: () => queue.open()}], {above: true});
 }
 function renderReply() {
   const bar = $('#reply-bar');
   if (!bar) return;
   bar.innerHTML = S.reply ? `<div class="reply-bar">${icon('reply', 16)}<span>Replying to <b>${e(user(S.reply.sender).name)}</b> <span class="muted">${e(previewText(S.reply.text, S.reply.attachment).slice(0, 120))}</span></span>${iconButton('close', 'Cancel reply', 'data-a="cancel-reply"', 16)}</div>` : '';
 }
+// Each upload keeps its own element; progress only moves the ring.
 function renderTray() {
   const tray = $('#tray');
   if (!tray) return;
-  tray.innerHTML = [...S.uploading.map(u => `<div class="tray-item busy"><span class="tray-thumb">${u.preview ? `<img src="${e(u.preview)}" alt="">` : icon('file', 22)}<svg viewBox="0 0 36 36" class="ring"><circle cx="18" cy="18" r="15"/><circle cx="18" cy="18" r="15" style="stroke-dashoffset:${94 - 94 * (u.progress || 0) / 100}"/></svg></span><span class="tray-name">${e(u.name)}</span></div>`), ...S.uploads.map(u => `<div class="tray-item"><span class="tray-thumb">${u.type?.startsWith('image/') && u.url ? `<img src="${e(u.url)}" alt="">` : u.poster ? `<img src="${e(u.poster)}" alt="">` : icon(u.type?.startsWith('video/') ? 'film' : 'file', 22)}</span><span class="tray-name">${e(u.name)}<small>${bytes(u.size || 0)}</small></span><button type="button" class="tray-x" data-a="remove-upload" data-id="${e(u.id)}" aria-label="Remove">${icon('close', 14)}</button></div>`)].join('');
-  tray.hidden = !tray.innerHTML;
+  const thumb = u => `<span class="tray-thumb">${u.preview || u.poster ? `<img src="${e(u.preview || u.poster)}" alt="">` : icon(u.type?.startsWith('video/') ? 'film' : 'file', 22)}<svg viewBox="0 0 36 36" class="ring"><circle cx="18" cy="18" r="15"/><circle cx="18" cy="18" r="15"/></svg></span>`;
+  patchList(tray, [...S.uploads, ...S.uploading].sort((a, b) => (a.order || 0) - (b.order || 0)).map(u => ({key: u.key || u.id, html: `<div class="tray-item">${thumb(u)}<span class="tray-name">${e(u.name)}<small>${bytes(u.size || 0)}</small></span><button type="button" class="tray-x" data-a="remove-upload" data-id="${e(u.key || u.id)}" aria-label="Remove ${e(u.name)}">${icon('close', 14)}</button></div>`})));
+  for (const u of [...S.uploads, ...S.uploading]) {
+    const el = tray.querySelector(`[data-key="${CSS.escape(u.key || u.id)}"]`), busy = S.uploading.includes(u);
+    el.classList.toggle('busy', busy);
+    if (busy) el.querySelector('.ring circle + circle').style.strokeDashoffset = 94 - 94 * (u.progress || 0) / 100;
+  }
+  tray.hidden = !tray.childElementCount;
   $('#composer-form')?.classList.toggle('has-text', !!$('#composer')?.value.trim() || S.uploads.length > 0);
 }
 async function videoPoster(file) {
@@ -685,22 +660,24 @@ async function uploadFiles(files) {
   if (active()?.communicationBlocked) return toast('You can’t send files in this conversation.');
   if (S.uploads.length + S.uploading.length + files.length > 10) return toast('You can attach up to 10 files per message.');
   await Promise.all(files.map(async file => {
-    const job = {key: crypto.randomUUID(), name: file.name, progress: 0, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : ''};
+    const job = {key: crypto.randomUUID(), order: ++trayOrder, name: file.name, size: file.size, type: file.type, progress: 0, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : ''};
     S.uploading.push(job); renderTray();
     try {
       const posterTask = file.type.startsWith('video/') ? videoPoster(file) : Promise.resolve('');
+      void posterTask.then(p => {if (p) {job.poster = p; renderTray();}});
       const {upload} = await queue.add(file, cid, {onProgress: p => {job.progress = p; renderTray();}});
       const poster = await posterTask;
-      if (poster) upload.poster = poster;
-      if (file.type.startsWith('image/')) upload.url = job.preview;
-      if (S.active === cid) S.uploads.push(upload);
+      if (job.removed) return;
+      adoptLocal(upload.id, file);
+      if (S.active === cid) S.uploads.push({...upload, key: job.key, order: job.order, preview: job.preview, ...(poster ? {poster} : {})});
     } catch (error) {
-      if (error.code !== 'UPLOAD_CANCELLED') toast(`${file.name}: ${error.message}`, {tone: 'error', action: {label: 'Uploads', run: () => queue.open()}});
+      if (error.code !== 'UPLOAD_CANCELLED' && !job.removed) toast(`${file.name}: ${error.message}`, {tone: 'error', action: {label: 'Uploads', run: () => queue.open()}});
     } finally {
       S.uploading = S.uploading.filter(x => x !== job); renderTray();
     }
   }));
 }
+let trayOrder = 0;
 function bindDrop() {
   const zone = $('.drop-zone');
   let depth = 0;
@@ -718,7 +695,7 @@ async function send() {
   if (S.uploading.length) return toast('Wait for uploads to finish.');
   const text = input.value.trim();
   if (!text && !S.uploads.length) return;
-  const files = [...S.uploads];
+  const files = S.uploads.map(({key, order, preview, ...f}) => f);
   const posters = Object.fromEntries(files.filter(f => f.poster).map(f => [f.id, f.poster]));
   const message = {id: crypto.randomUUID(), conversation: S.active, sender: S.user.uid, text, upload: files.length === 1 ? files[0].id : undefined, uploads: files.length > 1 ? files.map(f => f.id) : undefined, posters, attachment: files.length > 1 ? {kind: 'files', files} : files[0] || null, reply_to: S.reply?.id, created: Date.now() + clockOffset, pending: true};
   S.outbox.push(message);
@@ -839,7 +816,17 @@ async function onLive(d) {
         persistOutbox();
         await hydrate([m]);
         renderMessages();
-      } else loadMessages();
+      } else {
+        // An edit or reaction on an older message refreshes just that part.
+        const at = d.type === 'message-updated' ? S.messages.findIndex(m => m.id === d.id) : -1;
+        if (at < 0 || at > S.messages.length - 70) loadMessages();
+        else api('/message-context/' + encodeURIComponent(d.id)).then(async r => {
+          if (r.conversation !== S.active) return;
+          await hydrate(r.messages);
+          for (const m of r.messages) {const i = S.messages.findIndex(x => x.id === m.id); if (i >= 0) {keepLocalMedia(m.attachment, S.messages[i].attachment); S.messages[i] = m;}}
+          renderMessages({toBottom: false});
+        }).catch(() => {});
+      }
       if (document.visibilityState === 'visible') markRead(S.active);
     }
     if (fromOther && !S.convOptions[d.conversation]?.muted && S.user.status !== 'dnd') {
@@ -876,9 +863,7 @@ function reactMenu(anchor, id) {
 }
 function startReply(id) {S.reply = findMsg(id); renderReply(); $('#composer')?.focus();}
 function startEdit(id) {S.editing = id; renderMessages({toBottom: false}); const t = $(`[data-edit="${CSS.escape(id)}"] textarea`); if (t) {t.focus(); t.selectionStart = t.value.length; t.style.height = t.scrollHeight + 'px';}}
-function bindEditBox() {
-  const form = $('.edit-box');
-  if (!form) return;
+function bindEditBox(form) {
   const t = form.querySelector('textarea'), id = form.dataset.edit;
   const cancel = () => {S.editing = null; renderMessages({toBottom: false}); $('#composer')?.focus();};
   t.addEventListener('input', () => {t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px';});
@@ -936,37 +921,50 @@ async function jump(id) {
 }
 
 // ---------------------------------------------------------------- side panel
+let closeMedia = null;
 function togglePanel(name, quiet) {
-  S.panel = S.panel === name ? null : name;
-  const p = $('#panel');
-  if (!p) return;
-  p.hidden = !S.panel || !S.active;
-  document.body.classList.toggle('panel-open', !p.hidden);
+  const next = S.panel === name ? null : name, wrap = $('#panel-wrap');
+  closeMedia?.(); closeMedia = null;
+  S.panel = next;
+  if (!wrap) return;
+  wrap.hidden = !next || !S.active;
+  document.body.classList.toggle('panel-open', !wrap.hidden);
+  $('#panel').innerHTML = ''; forgetHTML($('#panel'));
   if (!quiet) renderHead();
-  if (!p.hidden) renderPanel();
+  if (!wrap.hidden) renderPanel();
+  callUI?.update();
 }
 async function renderPanel() {
   const p = $('#panel'), c = active(), kind = S.panel;
   if (!p || !c || !kind) return;
   const head = t => `<header class="panel-head"><h3>${e(t)}</h3>${iconButton('close', 'Close', 'data-a="close-panel"', 18)}</header>`;
   if (kind === 'info') {
+    const shared = `<div class="panel-section actions"><button class="row-btn" data-a="panel" data-panel="media">${icon('image', 18)}Photos & files${icon('next', 16)}</button><button class="row-btn" data-a="panel" data-panel="pins">${icon('pin', 18)}Pinned messages${icon('next', 16)}</button><button class="row-btn" data-a="panel" data-panel="search">${icon('search', 18)}Search${icon('next', 16)}</button></div>`;
     if (isGroup(c)) {
       const meta = await api('/groups/' + encodeURIComponent(c.id) + '/members').catch(() => ({owner: c.owner, admins: [], canManage: false}));
       if (S.panel !== 'info' || S.active !== c.id) return;
-      p.innerHTML = head('Group info') + `<div class="panel-body"><div class="info-hero">${convAvatar(c, 'xl')}<h2>${e(title(c))}</h2><p class="muted">${others(c).length + 1} members</p><div class="hero-actions"><button class="hero-btn" data-a="call">${icon('phone', 20)}<span>Call</span></button><button class="hero-btn" data-a="video">${icon('video', 20)}<span>Video</span></button><button class="hero-btn" data-a="conv-menu">${icon(S.convOptions[c.id]?.muted ? 'bellOff' : 'bell', 20)}<span>${S.convOptions[c.id]?.muted ? 'Muted' : 'Mute'}</span></button></div></div>
-        <div class="panel-section"><div class="section-title"><span>Members</span>${meta.canManage ? `<button class="link" data-a="group-add">${icon('addUser', 14)} Add</button>` : ''}</div>${c.members.map(m => `<div class="member-row"><button data-profile="${e(m.uid)}">${avatar(m, 'sm')}<span><strong>${e(m.name)}${m.uid === S.user.uid ? ' (you)' : ''}</strong><small>${m.uid === meta.owner ? 'Owner' : meta.admins?.includes(m.uid) ? 'Admin' : presenceLabel(m)}</small></span></button>${meta.canManage && m.uid !== S.user.uid && m.uid !== meta.owner ? iconButton('more', 'Manage member', `data-a="member-menu" data-id="${e(m.uid)}" data-admin="${meta.admins?.includes(m.uid) ? 1 : 0}" data-owner="${meta.owner === S.user.uid ? 1 : 0}"`, 16) : ''}</div>`).join('')}</div>
-        <div class="panel-section actions">${meta.canManage ? `<button class="row-btn" data-a="group-rename">${icon('edit', 18)}Rename group</button>` : ''}<button class="row-btn danger" data-a="group-leave">${icon('logout', 18)}Leave group</button></div></div>`;
+      setHTML(p, head('Group info') + `<div class="panel-body"><div class="info-hero">${convAvatar(c, 'xl')}<h2>${e(title(c))}</h2><p class="muted">${others(c).length + 1} members</p><div class="hero-actions"><button class="hero-btn" data-a="call">${icon('phone', 20)}<span>Call</span></button><button class="hero-btn" data-a="video">${icon('video', 20)}<span>Video</span></button><button class="hero-btn" data-a="conv-menu">${icon(S.convOptions[c.id]?.muted ? 'bellOff' : 'bell', 20)}<span>${S.convOptions[c.id]?.muted ? 'Muted' : 'Mute'}</span></button></div></div>
+        ${shared}<div class="panel-section"><div class="section-title"><span>Members</span>${meta.canManage ? `<button class="link" data-a="group-add">${icon('addUser', 14)} Add</button>` : ''}</div>${c.members.map(m => `<div class="member-row"><button data-profile="${e(m.uid)}">${avatar(m, 'sm')}<span><strong>${e(m.name)}${m.uid === S.user.uid ? ' (you)' : ''}</strong><small>${m.uid === meta.owner ? 'Owner' : meta.admins?.includes(m.uid) ? 'Admin' : presenceLabel(m)}</small></span></button>${meta.canManage && m.uid !== S.user.uid && m.uid !== meta.owner ? iconButton('more', 'Manage member', `data-a="member-menu" data-id="${e(m.uid)}" data-admin="${meta.admins?.includes(m.uid) ? 1 : 0}" data-owner="${meta.owner === S.user.uid ? 1 : 0}"`, 16) : ''}</div>`).join('')}</div>
+        <div class="panel-section actions">${meta.canManage ? `<button class="row-btn" data-a="group-rename">${icon('edit', 18)}Rename group</button>` : ''}<button class="row-btn danger" data-a="group-leave">${icon('logout', 18)}Leave group</button></div></div>`);
     } else {
       const u = other(c);
       const prof = await api('/profiles/' + encodeURIComponent(u.uid)).then(r => r.profile).catch(() => ({}));
       if (S.panel !== 'info' || S.active !== c.id) return;
-      p.innerHTML = head('Profile') + `<div class="panel-body"><div class="profile-banner" style="background:${e(/^#[0-9a-f]{6}$/i.test(prof.banner || '') ? prof.banner : 'var(--accent)')}"></div><div class="info-hero profile">${avatar(u, 'xl')}<h2>${e(u.name)}</h2><p class="muted">@${e(u.handle)}${prof.pronouns ? ' · ' + e(prof.pronouns) : ''}</p><div class="hero-actions"><button class="hero-btn" data-a="call">${icon('phone', 20)}<span>Call</span></button><button class="hero-btn" data-a="video">${icon('video', 20)}<span>Video</span></button><button class="hero-btn" data-a="conv-menu">${icon('more', 20)}<span>More</span></button></div></div>${prof.bio ? `<div class="panel-section"><div class="section-title">About</div><p class="bio">${e(prof.bio)}</p></div>` : ''}<div class="panel-section"><div class="section-title">Status</div><p class="status-line"><i class="presence-dot ${presenceOf(u)}"></i>${presenceLabel(u)}</p></div>${prof.mutualFriends?.length ? `<div class="panel-section"><div class="section-title">${prof.mutualFriends.length} mutual friend${prof.mutualFriends.length > 1 ? 's' : ''}</div>${prof.mutualFriends.slice(0, 6).map(m => `<div class="member-row"><button data-profile="${e(m.uid)}">${avatar(m, 'sm')}<span><strong>${e(m.name)}</strong></span></button></div>`).join('')}</div>` : ''}</div>`;
+      setHTML(p, head('Profile') + `<div class="panel-body"><div class="profile-banner" style="background:${e(/^#[0-9a-f]{6}$/i.test(prof.banner || '') ? prof.banner : 'var(--accent)')}"></div><div class="info-hero profile">${avatar(u, 'xl')}<h2>${e(u.name)}</h2><p class="muted">@${e(u.handle)}${prof.pronouns ? ' · ' + e(prof.pronouns) : ''}</p><div class="hero-actions"><button class="hero-btn" data-a="call">${icon('phone', 20)}<span>Call</span></button><button class="hero-btn" data-a="video">${icon('video', 20)}<span>Video</span></button><button class="hero-btn" data-a="conv-menu">${icon('more', 20)}<span>More</span></button></div></div>${prof.bio ? `<div class="panel-section"><div class="section-title">About</div><p class="bio">${e(prof.bio)}</p></div>` : ''}<div class="panel-section"><div class="section-title">Status</div><p class="status-line"><i class="presence-dot ${presenceOf(u)}"></i>${presenceLabel(u)}${u.custom_status ? ' · ' + e(u.custom_status) : ''}</p></div>${shared}${prof.mutualFriends?.length ? `<div class="panel-section"><div class="section-title">${prof.mutualFriends.length} mutual friend${prof.mutualFriends.length > 1 ? 's' : ''}</div>${prof.mutualFriends.slice(0, 6).map(m => `<div class="member-row"><button data-profile="${e(m.uid)}">${avatar(m, 'sm')}<span><strong>${e(m.name)}</strong></span></button></div>`).join('')}</div>` : ''}</div>`);
+      renderEmoji(p);
     }
   }
-  if (kind === 'search' || kind === 'media' || kind === 'pins') {
+  if (kind === 'media') {
+    if (p.querySelector('[data-panel-kind="media"]')) return;
+    p.innerHTML = head('Photos & files') + '<div class="panel-body" data-panel-kind="media"></div>';
+    closeMedia?.(); closeMedia = openMediaPanel(p.querySelector('.panel-body'), {api, cid: c.id, user: uid => uid ? user(uid) : S.user, onOpen: viewMedia});
+    return;
+  }
+  if (kind === 'search' || kind === 'pins') {
     const filters = kind === 'search' ? [['all', 'All'], ['photos', 'Photos'], ['videos', 'Videos'], ['links', 'Links'], ['mine', 'From me']] : null;
+    if (kind === 'search' && p.querySelector('[data-panel-kind="search"]')) return;
     if (!p.querySelector(`[data-panel-kind="${kind}"]`)) {
-      p.innerHTML = head(kind === 'search' ? 'Search' : kind === 'media' ? 'Photos & files' : 'Pinned messages') + `<div class="panel-body" data-panel-kind="${kind}">${kind === 'search' ? `<div class="panel-search">${icon('search', 16)}<input type="search" placeholder="Search this conversation" aria-label="Search this conversation"></div><div class="chips">${filters.map(([v, l], i) => `<button class="chip ${i ? '' : 'on'}" data-f="${v}">${l}</button>`).join('')}</div>` : ''}<div class="results"><div class="spinner small"></div></div></div>`;
+      p.innerHTML = head(kind === 'search' ? 'Search' : 'Pinned messages') + `<div class="panel-body" data-panel-kind="${kind}">${kind === 'search' ? `<div class="panel-search">${icon('search', 16)}<input type="search" placeholder="Search this conversation" aria-label="Search this conversation"></div><div class="chips">${filters.map(([v, l], i) => `<button class="chip ${i ? '' : 'on'}" data-f="${v}">${l}</button>`).join('')}</div>` : ''}<div class="results"><div class="spinner small"></div></div></div>`;
       if (kind === 'search') {
         const input = p.querySelector('input');
         let timer;
@@ -977,14 +975,10 @@ async function renderPanel() {
     }
     if (kind === 'search') return searchPanel();
     const results = p.querySelector('.results');
-    const data = kind === 'pins' ? await api('/conversations/' + encodeURIComponent(c.id) + '/messages?pins').catch(() => ({messages: []})) : await api('/search?' + new URLSearchParams({conversation: c.id, filter: 'media'})).catch(() => ({messages: []}));
+    const data = await api('/conversations/' + encodeURIComponent(c.id) + '/messages?pins').catch(() => ({messages: []}));
     if (S.panel !== kind) return;
     await hydrate(data.messages);
-    if (kind === 'pins') results.innerHTML = data.messages.length ? data.messages.map(resultHTML).join('') : `<div class="empty small">${icon('pin', 28)}<p>No pinned messages</p><small class="muted">Pin important messages from their menu.</small></div>`;
-    else {
-      const items = data.messages.flatMap(m => attachmentsOf(m.attachment).filter(a => a.type?.startsWith('image/') || a.type?.startsWith('video/')).map(a => ({a, m})));
-      results.innerHTML = items.length ? `<div class="media-wall">${items.map(({a}) => `<button data-media ${a.type.startsWith('video/') ? 'data-video="1"' : ''} data-src="${e(a.url || '')}" data-name="${e(a.name)}">${a.type.startsWith('video/') ? (a.poster ? `<img src="${e(a.poster)}" alt="">` : `<span class="wall-video">${icon('film', 22)}</span>`) + `<span class="play-badge">${icon('play', 14)}</span>` : `<img src="${e(a.url || '')}" alt="" loading="lazy">`}</button>`).join('')}</div>` : `<div class="empty small">${icon('image', 28)}<p>No photos or videos yet</p></div>`;
-    }
+    results.innerHTML = data.messages.length ? data.messages.map(resultHTML).join('') : `<div class="empty small">${icon('pin', 28)}<p>No pinned messages</p><small class="muted">Pin important messages from their menu.</small></div>`;
     renderEmoji(results);
   }
 }
@@ -1060,7 +1054,7 @@ function newConversation() {
   const friends = S.friends.filter(f => f.status === 'accepted' && !f.blocked && !f.blockedBy);
   const d = modal('New message', `<div class="picker-search">${icon('search', 16)}<input type="search" placeholder="Search friends" aria-label="Search friends"></div><div class="chosen"></div><div class="pick-list">${friends.map(f => `<label class="pick-row" data-name="${e((f.name + ' ' + f.handle).toLowerCase())}">${avatar(f, 'sm')}<span><strong>${e(f.name)}</strong><small>@${e(f.handle)}</small></span><input type="checkbox" value="${e(f.uid)}"><i class="check"></i></label>`).join('') || `<div class="empty small">${icon('users', 28)}<p>Add friends to start chatting</p><button class="btn primary small" data-addf>Add a friend</button></div>`}</div><label class="field group-name" hidden><span>Group name (optional)</span><input maxlength="60" placeholder="e.g. Weekend plans"></label><footer class="modal-actions"><button class="btn ghost" data-cancel>Cancel</button><button class="btn primary" data-go disabled>Chat</button></footer>`);
   const go = d.querySelector('[data-go]');
-  d.querySelector('[data-addf]')?.addEventListener('click', () => {d.close(); S.view = 'friends'; S.active = null; S.friendTab = 'add'; renderSidebar(); renderFriends();});
+  d.querySelector('[data-addf]')?.addEventListener('click', () => {d.close(); S.friendTab = 'add'; showTab('friends');});
   d.querySelector('[data-cancel]').onclick = () => d.close();
   d.querySelector('input[type=search]').oninput = ev => d.querySelectorAll('[data-name]').forEach(r => r.hidden = !r.dataset.name.includes(ev.target.value.toLowerCase()));
   d.addEventListener('change', () => {
@@ -1117,8 +1111,8 @@ function memberMenu(anchor, uid) {
 function renderFriends() {
   const main = $('#main');
   if (!main) return;
-  document.body.classList.toggle('chat-open', true);
-  togglePanel(null, true);
+  document.body.classList.add('chat-open', 'friends-open');
+  if (S.panel) togglePanel(null, true);
   const tab = S.friendTab;
   const accepted = S.friends.filter(f => f.status === 'accepted');
   const pending = S.friends.filter(f => f.status === 'pending');
@@ -1136,7 +1130,8 @@ function renderFriends() {
     const list = lists[tab];
     body = list.length ? `<div class="list-label">${tab === 'online' ? 'Online' : tab === 'all' ? 'All friends' : 'Pending'} — ${list.length}</div>` + list.map(row).join('') : `<div class="empty">${icon(tab === 'pending' ? 'inbox' : 'users', 36, 1.6)}<p>${tab === 'online' ? 'No friends online right now' : tab === 'pending' ? 'No pending requests' : 'No friends yet'}</p><button class="btn primary small" data-a="friend-tab" data-tab="add">Add a friend</button></div>`;
   }
-  main.innerHTML = `<header class="chat-head friends-head"><button class="icon-btn back" data-a="back" aria-label="Back">${icon('back', 22)}</button><div class="head-title">${icon('users', 20)}<strong>Friends</strong></div><nav class="tabs">${tabs.map(([id, l, n]) => `<button class="tab ${tab === id ? 'on' : ''} ${id === 'add' ? 'add' : ''}" data-a="friend-tab" data-tab="${id}">${l}${n ? `<b class="badge">${n}</b>` : ''}</button>`).join('')}</nav></header><div class="friends-body">${body}</div>`;
+  if (!setHTML(main, `<header class="chat-head friends-head"><button class="icon-btn back" data-a="back" aria-label="Back">${icon('back', 22)}</button><div class="head-title">${icon('users', 20)}<strong>Friends</strong></div><nav class="tabs">${tabs.map(([id, l, n]) => `<button class="tab ${tab === id ? 'on' : ''} ${id === 'add' ? 'add' : ''}" data-a="friend-tab" data-tab="${id}">${l}${n ? `<b class="badge">${n}</b>` : ''}</button>`).join('')}</nav></header><div class="friends-body">${body}</div>`) && main.querySelector('.friends-body')) return;
+  renderEmoji(main);
   const form = $('#add-form');
   if (form) {
     form.handle.focus();
@@ -1160,8 +1155,8 @@ function friendMenu(anchor, uid) {
 async function showProfile(uid, anchor) {
   if (uid === BOT) return;
   const u = user(uid);
-  const card = menu(anchor || document.body, [{html: `<div class="profile-card"><div class="pc-banner"></div><div class="pc-body">${avatar(u, 'xl')}<h3>${e(u.name)}</h3><p class="muted">@${e(u.handle)}<span class="pc-pron"></span></p><p class="pc-bio"></p><p class="pc-status"><i class="presence-dot ${presenceOf(u)}"></i>${presenceLabel(u)}</p>${uid !== S.user.uid ? `<div class="pc-actions"><button class="btn primary small" data-pc="chat">${icon('chat', 16)} Message</button><button class="btn ghost small" data-pc="call">${icon('phone', 16)}</button><button class="btn ghost small" data-pc="video">${icon('video', 16)}</button></div>` : `<div class="pc-actions"><button class="btn ghost small" data-pc="edit">${icon('edit', 16)} Edit profile</button></div>`}</div></div>`}], anchor ? {} : {x: innerWidth / 2 - 150, y: 120});
-  card.classList.add('profile-menu');
+  const card = menu(anchor || document.body, [{html: `<div class="profile-card"><div class="pc-banner"></div><div class="pc-body">${avatar(u, 'xl')}<h3>${e(u.name)}</h3><p class="muted">@${e(u.handle)}<span class="pc-pron"></span></p><p class="pc-bio"></p><p class="pc-status"><i class="presence-dot ${presenceOf(u)}"></i>${presenceLabel(u)}${(uid === S.user.uid ? status.text() : u.custom_status) ? ' · ' + e(uid === S.user.uid ? status.text() : u.custom_status) : ''}</p>${uid !== S.user.uid ? `<div class="pc-actions"><button class="btn primary small" data-pc="chat">${icon('chat', 16)} Message</button><button class="btn ghost small" data-pc="call">${icon('phone', 16)}</button><button class="btn ghost small" data-pc="video">${icon('video', 16)}</button></div>` : `<div class="pc-actions"><button class="btn ghost small" data-pc="edit">${icon('edit', 16)} Edit profile</button></div>`}</div></div>`}], anchor ? {} : {x: innerWidth / 2 - 150, y: 120});
+  card.classList.add('profile-menu'); renderEmoji(card);
   card.querySelectorAll('[data-pc]').forEach(b => b.onclick = () => {closeMenu(); const a = b.dataset.pc; if (a === 'edit') settings('profile'); else act(async () => {await chatWith(uid); if (a !== 'chat') await callUI.start(S.active, a === 'video' ? 'video' : 'voice');});});
   api('/profiles/' + encodeURIComponent(uid)).then(({profile}) => {
     if (!card.isConnected) return;
@@ -1194,13 +1189,13 @@ function bindGlobalKeys() {
   document.addEventListener('visibilitychange', () => {if (!document.hidden && S.active) markRead(S.active);});
 }
 
-// ---------------------------------------------------------------- boot
-splash();
+// ---------------------------------------------------------------- start
+registerPWA({toast, busy: () => !!engine?.info || S.uploading.length > 0});
+splash(root);
 onAuthStateChanged(auth, fbUser => {
-  if (!fbUser) {S.user = null; return authScreen();}
-  if (S.user?.uid === fbUser.uid) return;
-  splash();
-  startup(fbUser, pendingSignup || undefined);
-  pendingSignup = null;
-});
+  if (!fbUser) {S.user = null; return authScreen(root);}
+  if (S.user?.uid === fbUser.uid || booting === fbUser.uid) return;
+  splash(root);
+  startup(fbUser, takePendingSignup() || undefined);
+}, error => unreachable(root, error.message));
 addEventListener('beforeunload', () => {saveDraft(); if (engine?.info) engine.leave({keepalive: true}).catch(() => {});});

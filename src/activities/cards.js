@@ -1,0 +1,24 @@
+import {iconButton} from '../ui/kit.js';
+const DECKS = {
+  'Easy': ['What made you laugh most this week?', 'What’s your go-to comfort food?', 'What song has been stuck in your head?', 'If today had a title, what would it be?', 'What’s a small thing that always makes your day better?', 'What’s the best meal you’ve ever had?', 'What would your perfect lazy Sunday look like?', 'What app do you open first in the morning?', 'What’s a smell that brings back a memory?', 'What’s the last thing you took a photo of?', 'What’s a hobby you’d love to pick up?', 'Which film could you watch forever?', 'What’s your favourite thing in the room you’re in?', 'What were you obsessed with as a kid?', 'What’s one thing on your bucket list?'],
+  'Deep': ['What’s something you’re proud of but rarely mention?', 'When do you feel most like yourself?', 'What’s a belief you’ve changed your mind about?', 'What do you hope never changes?', 'What’s the kindest thing someone has done for you?', 'What are you looking forward to most right now?', 'What’s something you wish people asked you about?', 'What does a good life look like to you?', 'Which moment would you happily live again?', 'What’s a fear you’ve grown out of?', 'What did you need to hear when you were younger?', 'Who has shaped you the most?', 'What’s been weighing on you lately?', 'What do you think you’re still learning?', 'What makes you feel safe?'],
+  'Us': ['What was your first impression of me?', 'What’s your favourite memory of us?', 'What’s something we should do together this year?', 'What do I do that always makes you smile?', 'What’s a song that reminds you of me?', 'Where should our next trip be?', 'What do you think we’re best at together?', 'What’s something I taught you?', 'When did you know we’d get along?', 'What’s an inside joke that still gets you?', 'What’s one thing you’d like us to do more often?', 'If we opened a shop, what would it sell?', 'What would our reality show be called?', 'What’s something you admire about me?', 'What should we never forget?'],
+  'Silly': ['Which animal would be the rudest if it could talk?', 'What would your wrestling entrance song be?', 'You have to eat one colour of food forever. Which?', 'What’s the worst superpower you can think of?', 'If your pet or plant wrote a review of you, what would it say?', 'What’s your useless talent?', 'How long would you last in a zombie apocalypse?', 'What conspiracy theory would you start?', 'What food would you make illegal?', 'Give your phone battery a motivational speech.', 'What would you do with 400 rubber ducks?', 'Which cartoon character pays taxes on time?', 'What’s the most chaotic thing in your fridge?', 'Describe your day as a weather forecast.', 'What would you name a boat?']
+};
+export function create({root, me, host, user, sound, send}) {
+  const names = Object.keys(DECKS), shuffle = n => DECKS[names[n]].map((_, i) => i).sort(() => Math.random() - .5);
+  let st = {deck: 0, order: shuffle(0), i: 0, by: ''};
+  root.innerHTML = `<div class="cards"><div class="segmented" role="radiogroup" aria-label="Deck">${names.map((n, i) => `<button type="button" role="radio" data-deck="${i}"><span>${n}</span></button>`).join('')}</div><button class="q-card" aria-live="polite"><strong></strong><small></small></button><div class="cards-nav">${iconButton('back', 'Previous', 'data-go="-1"', 22)}<span></span>${iconButton('next', 'Next card', 'data-go="1"', 22)}</div></div>`;
+  const $ = q => root.querySelector(q), card = $('.q-card'); let shown = '';
+  function paint() {
+    const q = DECKS[names[st.deck]][st.order[st.i]] || '', key = st.deck + ':' + st.i;
+    if (key !== shown) {card.classList.remove('deal'); void card.offsetWidth; card.classList.add('deal'); if (shown) sound('tick'); shown = key;}
+    $('strong').textContent = q; card.querySelector('small').textContent = st.by ? (st.by === me ? 'You drew this one' : `${user(st.by).name} drew this one`) : 'Tap for the next card';
+    $('.cards-nav span').textContent = `${st.i + 1} of ${st.order.length}`; root.querySelectorAll('[data-deck]').forEach(b => b.setAttribute('aria-checked', +b.dataset.deck === st.deck)); $('.cards').dataset.deck = st.deck;
+  }
+  const change = patch => {st = {...st, ...patch, by: me}; paint(); send({st});}, go = n => change({i: (st.i + n + st.order.length) % st.order.length});
+  card.onclick = () => go(1); root.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(+b.dataset.go)); root.querySelectorAll('[data-deck]').forEach(b => b.onclick = () => change({deck: +b.dataset.deck, order: shuffle(+b.dataset.deck), i: 0}));
+  const take = s => {if (s && names[s.deck] && Array.isArray(s.order) && Number.isInteger(s.i)) {st = s; paint();}};
+  paint(); void host;
+  return {receive: (from, d) => take(d?.st), snapshot: () => st, restore: take, destroy() {}};
+}

@@ -1,31 +1,37 @@
-// Vela owns only its scoped shell cache. Private API/media responses bypass it.
-const VERSION='pwa-chrome-media-20261108';
+// Keeps Vela's own app files on the device. Chats, media and calls always use the network.
+const VERSION='dev';
+const SCOPE=new URL(self.registration.scope),ROOT=SCOPE.href;
 // Cache Storage is shared across all projects on this GitHub Pages origin.
-const PREFIX='vela-next-shell-'+new URL(self.registration.scope).pathname+'-';
-const CACHE=PREFIX+VERSION;
-const ROOT=new URL('./',self.registration.scope).href;
-const PRECACHE=/* VELA_PRECACHE */['./','./manifest.webmanifest','./favicon.svg','./vela-mark.svg','./icons/icon-192.png','./icons/icon-512.png'];
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(PRECACHE)).then(()=>self.skipWaiting())));
-self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith(PREFIX)&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
+const PREFIX='vela-next-shell-'+SCOPE.pathname+'-',CACHE=PREFIX+VERSION;
+const PRECACHE=/* VELA_PRECACHE */['./'];
+const files=new Set(PRECACHE.slice(1).map(path=>new URL(path,ROOT).href));
+const MARKER='<meta name="vela-shell-release" content="'+VERSION+'">';
+const kind=r=>(r.headers.get('content-type')||'').split(';',1)[0].trim().toLowerCase();
+const usable=r=>r.ok&&r.status===200&&!r.redirected&&r.type!=='opaque';
+async function get(request,options={},ms=8000){const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),ms);try{return await fetch(request,{...options,signal:stop.signal});}finally{clearTimeout(timer);}}
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+ const entries=await Promise.all(PRECACHE.map(async path=>{
+  const url=new URL(path,ROOT).href,response=await get(url,{cache:'no-cache'},30000);
+  if(!usable(response)||(url!==ROOT&&kind(response)==='text/html'))throw Error('Shell file unavailable: '+path);
+  // CDN edges can briefly pair a new worker with the previous page. Try again later instead of mixing them.
+  if(url===ROOT&&!(await response.clone().text()).includes(MARKER))throw Error('Shell release mismatch.');
+  return [url,response];
+ }));
+ const cache=await caches.open(CACHE);await Promise.all(entries.map(([url,response])=>cache.put(url,response)));
+ // No skipWaiting: an update must never take over a page that may be in a call.
+})()));
+self.addEventListener('message',event=>{if(event.data==='SKIP_WAITING')self.skipWaiting();});
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith(PREFIX)&&key!==CACHE).map(key=>caches.delete(key))))));
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url);
- if(request.method!=='GET'||url.origin!==self.location.origin||!url.href.startsWith(ROOT)||url.pathname.includes('/api/')||url.pathname.includes('/media/')||url.searchParams.has('ticket')||request.headers.has('Authorization'))return;
- // The aquarium archive is an independent site. Never cache or replace its
- // standalone video pages with the Vela PWA shell.
- if(url.pathname.startsWith(new URL('aq/',ROOT).pathname))return;
+ if(request.method!=='GET'||url.origin!==SCOPE.origin||request.headers.has('Authorization')||request.headers.has('Range'))return;
  if(request.mode==='navigate'){
+  if(url.pathname!==SCOPE.pathname&&url.pathname!==SCOPE.pathname+'index.html')return;
   event.respondWith((async()=>{
-   const cache=await caches.open(CACHE);
-   try{const response=await fetch(request,{cache:'no-cache',signal:AbortSignal.timeout(8000)});if(response.ok&&response.headers.get('content-type')?.includes('text/html')){await cache.put(ROOT,response.clone());return response;}return await cache.match(ROOT,{ignoreVary:true})||response;}
-   catch{return await cache.match(ROOT,{ignoreVary:true})||new Response('Vela is offline. Reconnect and reopen the app.',{status:503,headers:{'Content-Type':'text/plain'}});}
+   try{const response=await get(request,{cache:'no-cache'},5000);if(response.ok&&kind(response)==='text/html')return response;}catch{}
+   return await(await caches.open(CACHE)).match(ROOT)||new Response('Vela is offline. Reconnect and reopen the app.',{status:503,headers:{'Content-Type':'text/plain'}});
   })());return;
  }
- if(!/\.(?:js|css|woff2?|png|svg|ico|webmanifest)$/.test(url.pathname))return;
- event.respondWith((async()=>{
-  const cache=await caches.open(CACHE),cached=await cache.match(request,{ignoreVary:true});if(cached)return cached;
-  const response=await fetch(request);
-  // Never turn an HTML fallback into a cached JavaScript module.
-  if(response.ok&&response.type!=='opaque'&&!response.headers.get('content-type')?.includes('text/html'))event.waitUntil(cache.put(request,response.clone()).then(async()=>{const keys=await cache.keys();const runtime=keys.filter(key=>!PRECACHE.some(path=>new URL(path,ROOT).href===key.url));if(runtime.length>180)await Promise.all(runtime.slice(0,runtime.length-180).map(key=>cache.delete(key)));}).catch(()=>{}));
-  return response;
- })());
+ if(!files.has(url.origin+url.pathname))return;
+ event.respondWith((async()=>await(await caches.open(CACHE)).match(url.origin+url.pathname)||fetch(request))());
 });

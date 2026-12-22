@@ -13,7 +13,7 @@ import {
   CircleAlert, Keyboard, Lock, Circle, Moon as MoonIcon, MinusCircle, EyeOff, CornerUpLeft, Inbox,
   Gamepad2, Brush, Eraser, Undo2, Redo2, CircleDot, Scissors, Star, Move, Contrast, Droplets,
   PenLine, SunDim, PaintBucket, CameraOff, ScanLine, Dices, Trophy, Hand, Scroll, Swords, Disc3,
-  Highlighter, Shapes, RectangleHorizontal as Box, Minus, Rainbow, Wand2, FlipHorizontal, Clapperboard, Heart, createElement
+  Highlighter, Shapes, RectangleHorizontal as Box, Minus, Rainbow, Wand2, FlipHorizontal, Clapperboard, Heart, Rocket, Square, Columns2, Rows2, LayoutDashboard, CircleHelp, Type, House, Bot, Zap, Layers, Slash, ArrowUpRight, User, Hourglass, createElement
 } from 'lucide';
 
 const map = {
@@ -39,7 +39,9 @@ const map = {
   contrast: Contrast, drops: Droplets, pen: PenLine, glow: SunDim, fill: PaintBucket,
   noCamera: CameraOff, frame: ScanLine, dice: Dices, trophy: Trophy, hand: Hand, paper: Scroll,
   duel: Swords, disc: Disc3, marker: Highlighter, shapes: Shapes, box: Box, line: Minus,
-  rainbow: Rainbow, wand: Wand2, mirror: FlipHorizontal, movie: Clapperboard, heart: Heart
+  rainbow: Rainbow, wand: Wand2, mirror: FlipHorizontal, movie: Clapperboard, heart: Heart,
+  activity: Rocket, stop: Square, columns: Columns2, rows: Rows2, layout: LayoutDashboard, question: CircleHelp, text: Type,
+  home: House, bot: Bot, zap: Zap, layers: Layers, slash: Slash, arrowDraw: ArrowUpRight, user: User, timer: Hourglass
 };
 
 const cache = new Map();
